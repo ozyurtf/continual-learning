@@ -1,59 +1,34 @@
-"""
-models.py — Core neural network modules for CLEVRER video prediction.
-
-Modules
--------
-VAEEncoder       : (3, H, W) → mu (C_z, H_z, W_z) + log_var (C_z, H_z, W_z)
-VAEDecoder       : (C_z, H_z, W_z) → (3, H, W)
-VAE              : encoder + decoder + reparameterise
-
-ConvLSTMCell     : single ConvLSTM cell (spatial hidden state)
-TemporalModel    : ConvLSTM backbone + FlowHead + OcclusionHead +
-                   ResidualHead + StateHead + CollisionHead
-"""
-
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from utils import backward_warp
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# VAE
-# ─────────────────────────────────────────────────────────────────────────────
-
-class VAEEncoder(nn.Module):
+class VAE2DEncoder(nn.Module):
     def __init__(self, c_z: int = 32):
         super().__init__()
         self.net = nn.Sequential(
-            nn.Conv2d(3, 32, kernel_size=4, stride=2, padding=1),   # H/2, W/2
+            nn.Conv2d(3, 32, kernel_size=4, stride=2, padding=1),
             nn.LeakyReLU(0.2, inplace=True),
-            nn.Conv2d(32, 64, kernel_size=4, stride=2, padding=1),  # H/4, W/4
+            nn.Conv2d(32, 64, kernel_size=4, stride=2, padding=1),
             nn.LeakyReLU(0.2, inplace=True),
-            nn.Conv2d(64, 2 * c_z, kernel_size=4, stride=2, padding=1),  # H/8, W/8
+            nn.Conv2d(64, 2 * c_z, kernel_size=4, stride=2, padding=1),
         )
         self.c_z = c_z
 
     def forward(self, x: torch.Tensor):
-        """
-        x : (B, 3, H, W)
-        Returns mu, log_var each (B, C_z, H/8, W/8)
-        """
-        out = self.net(x)
+        out = self.net(x) 
         mu, log_var = out.chunk(2, dim=1)
         return mu, log_var
 
 
-class VAEDecoder(nn.Module):
+class VAE2DDecoder(nn.Module):
     def __init__(self, c_z: int = 32):
         super().__init__()
         self.net = nn.Sequential(
-            nn.ConvTranspose2d(c_z, 64, kernel_size=4, stride=2, padding=1),  # H/4, W/4
+            nn.ConvTranspose2d(c_z, 64, kernel_size=4, stride=2, padding=1),
             nn.ReLU(inplace=True),
-            nn.ConvTranspose2d(64, 32, kernel_size=4, stride=2, padding=1),   # H/2, W/2
+            nn.ConvTranspose2d(64, 32, kernel_size=4, stride=2, padding=1),
             nn.ReLU(inplace=True),
-            nn.ConvTranspose2d(32, 3, kernel_size=4, stride=2, padding=1),    # H, W
+            nn.ConvTranspose2d(32, 3, kernel_size=4, stride=2, padding=1),
             nn.Sigmoid(),
         )
 
@@ -61,19 +36,24 @@ class VAEDecoder(nn.Module):
         return self.net(z)
 
 
-class VAE(nn.Module):
+class VAE2D(nn.Module):
     def __init__(self, c_z: int = 32):
         super().__init__()
-        self.encoder = VAEEncoder(c_z)
-        self.decoder = VAEDecoder(c_z)
+        self.encoder = VAE2DEncoder(c_z)
+        self.decoder = VAE2DDecoder(c_z)
         self.c_z = c_z
 
     def reparameterise(self, mu: torch.Tensor, log_var: torch.Tensor) -> torch.Tensor:
+
         if self.training:
-            std = torch.exp(0.5 * log_var)
+            var = torch.exp(log_var)
+            std = torch.sqrt(var)
             eps = torch.randn_like(std)
-            return mu + eps * std
-        return mu
+            z = mu + eps * std
+        else: 
+            z = mu
+
+        return z
 
     def encode(self, x: torch.Tensor):
         mu, log_var = self.encoder(x)
@@ -93,260 +73,343 @@ class VAE(nn.Module):
         return -0.5 * torch.mean(1 + log_var - mu.pow(2) - log_var.exp())
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# ConvLSTM
-# ─────────────────────────────────────────────────────────────────────────────
-
-class ConvLSTMCell(nn.Module):
+class SelfAttention(nn.Module):
     """
-    Single ConvLSTM cell.  Maintains a spatial hidden state (C_lstm, H_z, W_z).
-
-    Gates use 3×3 convolutions applied to the concatenation of input and hidden.
+    Self-attention over all spatial positions, with a residual connection.
     """
 
-    def __init__(self, input_channels: int, hidden_channels: int, kernel_size: int = 3):
+    def __init__(self, ch: int, groups: int = 32, num_heads: int = 4):
         super().__init__()
-        self.hidden_channels = hidden_channels
-        padding = kernel_size // 2
-        self.gates = nn.Conv2d(
-            input_channels + hidden_channels,
-            4 * hidden_channels,   # i, f, g, o gates
-            kernel_size=kernel_size,
-            padding=padding,
+        self.norm = nn.GroupNorm(groups, ch)
+        self.attn = nn.MultiheadAttention(ch, num_heads=num_heads, batch_first=True)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        b, c, t, h, w = x.shape
+
+        # batch, channels, time, height, width
+        x_norm = self.norm(x)
+
+        # batch, channels, time * height * width
+        x_flat = x_norm.flatten(2)
+
+        # batch, time * height * width, channels
+        seq = x_flat.transpose(1, 2)
+
+        # batch, time * height * width, channels
+        out, _ = self.attn(seq, seq, seq, need_weights = False)
+
+        # batch, channels, time * height * width
+        out = out.transpose(1, 2)
+
+        # batch, channels, time, height, width 
+        out = out.reshape(b, c, t, h, w)
+        return x + out
+    
+
+class Upsample(nn.Module):
+    """
+    Doubles height and width (nearest neighbour), followed by a 3x3 convolution.
+    """
+
+    def __init__(self, ch: int):
+        super().__init__()
+        self.conv = nn.Conv3d(ch, ch, padding=(1, 1, 1), kernel_size=(3, 3, 3), stride = (1, 1, 1))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = F.interpolate(x, scale_factor=2, mode='nearest')
+        h = self.conv(h)
+        return h
+
+
+class ResBlock(nn.Module):
+    """
+    Residual block: two 3x3 convolutions.
+    """
+    def __init__(self, in_ch: int, out_ch: int, groups: int = 32):
+        super().__init__()
+
+        self.norm1 = nn.GroupNorm(groups, in_ch)
+        self.conv1 = nn.Conv3d(in_ch, out_ch, padding=(1, 1, 1), kernel_size=(3, 3, 3),  stride = (1, 1, 1))
+        self.norm2 = nn.GroupNorm(groups, out_ch)
+        self.conv2 = nn.Conv3d(out_ch, out_ch, padding=(1, 1, 1), kernel_size=(3, 3, 3), stride = (1, 1, 1))
+
+        self.skip = nn.Conv3d(in_ch, out_ch, kernel_size=1) if in_ch != out_ch else nn.Identity()
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = self.norm1(x)
+        h = F.silu(h)
+        h = self.conv1(h)
+
+        h = self.norm2(h)
+        h = F.silu(h)
+        h = self.conv2(h)
+
+        h = self.skip(x) + h
+        return h
+
+
+class VAE3DEncoder(nn.Module):
+    def __init__(self, channels=(64, 128, 256), c_z: int = 32, use_attention: bool = True):
+        super().__init__()
+        c0, c1, c2 = channels
+
+        #          (H + 2 * padding - kernel size) 
+        # H_new = --------------------------------- + 1 
+        #                       stride
+
+        # 3  x 4 x 160 x 240 ->
+        # c0 x 4 x 160 x 240
+        self.conv_in = nn.Conv3d(3, c0, padding=(1, 1, 1), kernel_size=(3, 3, 3), stride = (1, 1, 1))
+
+        # Encoder: 
+        # c0 x 4 x 160 x 240 -> 
+        # c0 x 4 x 160 x 240 
+        self.enc160 = nn.ModuleList([
+            ResBlock(c0, c0), 
+            ResBlock(c0, c0)]
+        )
+        # c0 x 4 x 160 x 240 ->
+        # c0 x 2 x 80  x 120
+        self.down80 = nn.Conv3d(c0, c0, padding=(0, 1, 1), kernel_size=(2, 4, 4), stride = (2, 2, 2))
+
+        # c0 x 2 x 80  x 120 -> 
+        # c1 x 2 x 80  x 120
+        self.enc80 = nn.ModuleList([
+            ResBlock(c0, c1), 
+            ResBlock(c1, c1)]
         )
 
-    def forward(self, x: torch.Tensor,
-                state: tuple[torch.Tensor, torch.Tensor]):
+        # c1 x 2 x 80 x 120 -> 
+        # c1 x 1 x 40 x 60
+        self.down40 = nn.Conv3d(c1, c1, padding=(0, 1, 1), kernel_size=(2, 4, 4), stride = (2, 2, 2))
+
+        # c1 x 1 x 40 x 60 -> 
+        # c2 x 1 x 40 x 60
+        self.enc40 = nn.ModuleList([
+            ResBlock(c1, c2), 
+            ResBlock(c2, c2)]
+        )
+
+        # c2 x 1 x 40 x 60 -> 
+        # c2 x 1 x 40 x 60
+        self.mid = ResBlock(c2, c2)
+
+        # c2 x 1 x 40 x 60 -> 
+        # c2 x 1 x 40 x 60
+        self.mid_attn = SelfAttention(c2) if use_attention else nn.Identity()
+
+        # c2   x 1 x 40 x 60 -> 
+        # 2c_z x 1 x 40 x 60
+        self.conv_out = nn.Sequential(
+            nn.GroupNorm(32, c2), 
+            nn.SiLU(), 
+            nn.Conv3d(c2, 2 * c_z, padding=(1, 1, 1), kernel_size=(3, 3, 3), stride = (1, 1, 1))
+        )
+
+    @staticmethod
+    def run(blocks: nn.ModuleList, h: torch.Tensor) -> torch.Tensor:
+        for block in blocks:
+            h = block(h)
+        return h
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
-        x     : (B, C_in, H, W)
-        state : (h, c) each (B, C_lstm, H, W)
-        Returns new (h, c).
+        Args:
+            x: The input clip, a float tensor of shape (batch_size, in_channels, frames, H, W)
+
+        Outputs:
+            Let's say we want encoder to take the 4 frames with a shape of (3, 4, 160, 240) and 
+            convert them into a latent with a shape of (c_z, 1, 40, 60). In that case, the encoder 
+            produces these outputs for one clip:
+                mu: (c_z, 1, 40, 60)
+                log_var: (c_z, 1, 40, 60)
+
+            With the batch dimension included, these become (batch_size, c_z, 1, 40, 60).
+
+            The encoder does not produce z itself. z is sampled later in VAE3D.reparameterise 
+            from these outputs, and it has the same shape:
+                z: (c_z, 1, 40, 60)
+
+            Each element z[i][0][j][k] in the latent z is a sample 
+            drawn from a gaussian distribution with:
+                µ = mu[i][0][j][k] mean and 
+                σ = std[i][0][j][k] standard deviation
         """
-        h, c = state
-        combined = torch.cat([x, h], dim=1)
-        gates = self.gates(combined)
-        i, f, g, o = gates.chunk(4, dim=1)
-        i = torch.sigmoid(i)
-        f = torch.sigmoid(f)
-        g = torch.tanh(g)
-        o = torch.sigmoid(o)
-        c_new = f * c + i * g
-        h_new = o * torch.tanh(c_new)
-        return h_new, c_new
-
-    def init_state(self, batch_size: int, h: int, w: int,
-                   device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
-        zeros = torch.zeros(batch_size, self.hidden_channels, h, w, device=device)
-        return zeros, zeros.clone()
+        h = self.conv_in(x)
+        h = self.run(self.enc160, h)
+        h = self.down80(h)
+        h = self.run(self.enc80, h)
+        h = self.down40(h)
+        h = self.run(self.enc40, h)
+        h = self.mid(h)
+        h = self.mid_attn(h)
+        h = self.conv_out(h)
+        mu, log_var = h.chunk(2, dim = 1)
+        return mu, log_var
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Temporal Model heads
-# ─────────────────────────────────────────────────────────────────────────────
-
-class FlowHead(nn.Module):
-    """
-    Predicts optical flow in *latent* space: (2, H_z, W_z).
-    Output is tanh-scaled to [-max_disp, max_disp].
-    """
-
-    def __init__(self, c_lstm: int, max_disp: float = 1.0):
+class VAE3DDecoder(nn.Module):
+    def __init__(self, channels=(64, 128, 256), c_z: int = 32, use_attention: bool = True):
         super().__init__()
-        self.max_disp = max_disp
-        self.net = nn.Sequential(
-            nn.Conv2d(c_lstm, 32, kernel_size=3, padding=1),
-            nn.ReLU(inplace=True),
-            nn.Conv2d(32, 2, kernel_size=3, padding=1),
-        )
+        c0, c1, c2 = channels
 
-    def forward(self, h: torch.Tensor) -> torch.Tensor:
-        return torch.tanh(self.net(h)) * self.max_disp
+        # c_z x 1 x 40 x 60 ->
+        # c2  x 1 x 40 x 60
+        self.conv_in = nn.Conv3d(c_z, c2, padding=(1, 1, 1), kernel_size=(3, 3, 3), stride = (1, 1, 1))         
+        
+        # c2 x 1 x 40 x 60 -> 
+        # c2 x 1 x 40 x 60
+        self.mid_attn = SelfAttention(c2) if use_attention else nn.Identity()        
+
+        # c2 x 1 x 40 x 60 -> 
+        # c2 x 1 x 40 x 60
+        self.mid = ResBlock(c2, c2)
+
+        # c2 x 1 x 40 x 60 -> 
+        # c2 x 1 x 40 x 60
+        self.dec40 = nn.ModuleList([
+            ResBlock(c2, c2), 
+            ResBlock(c2, c2)
+        ])
+
+        # c2 x 1 x 40 x 60 -> 
+        # c2 x 2 x 80 x 120
+        self.up80 = Upsample(c2)
+
+        # c2 x 2 x 80 x 120 -> 
+        # c1 x 2 x 80 x 120
+        self.dec80 = nn.ModuleList([
+            ResBlock(c2, c1), 
+            ResBlock(c1, c1)
+        ])
+
+        # c1 x 2 x 80 x 120 -> 
+        # c1 x 4 x 160 x 240
+        self.up160 = Upsample(c1)
+
+        # c1 x 4 x 160 x 240 -> 
+        # c0 x 4 x 160 x 240
+        self.dec160 = nn.ModuleList([
+            ResBlock(c1, c0), 
+            ResBlock(c0, c0)
+        ])
+
+        # c0 x 4 x 160 x 240 -> 
+        # 3  x 4 x 160 x 240
+        self.conv_out = nn.Sequential(
+            nn.GroupNorm(32, c0), 
+            nn.SiLU(), 
+            nn.Conv3d(c0, 3, padding=(1, 1, 1), kernel_size=(3, 3, 3), stride = (1, 1, 1))
+        )             
+
+        # 3  x 4 x 160 x 240 -> 
+        # 3  x 4 x 160 x 240
+        self.sigmoid = nn.Sigmoid()
+
+    @staticmethod
+    def run(blocks: nn.ModuleList, h: torch.Tensor) -> torch.Tensor:
+        for block in blocks:
+            h = block(h)
+        return h
+
+    def forward(self, z: torch.Tensor) -> torch.Tensor:
+        """
+        Args:
+            x: the input image, a float tensor of shape (batch_size, in_channels, H, W)
+        """
+        h = self.conv_in(z)
+        h = self.mid_attn(h)
+        h = self.mid(h)
+        h = self.run(self.dec40,  h)
+        h = self.up80(h)
+        h = self.run(self.dec80,  h)
+        h = self.up160(h)
+        h = self.run(self.dec160, h)
+        h = self.conv_out(h)
+        x = self.sigmoid(h)
+        return x
 
 
-class OcclusionHead(nn.Module):
-    """
-    Predicts soft occlusion mask in latent space: (1, H_z, W_z).
-    Value 1 = trustworthy (no occlusion), 0 = occluded region.
-    """
-
-    def __init__(self, c_lstm: int):
+class VAE3D(nn.Module):
+    def __init__(self, c_z: int = 32):
         super().__init__()
-        self.net = nn.Sequential(
-            nn.Conv2d(c_lstm, 32, kernel_size=3, padding=1),
-            nn.ReLU(inplace=True),
-            nn.Conv2d(32, 1, kernel_size=3, padding=1),
-            nn.Sigmoid(),
-        )
-
-    def forward(self, h: torch.Tensor) -> torch.Tensor:
-        return self.net(h)
-
-
-class ResidualHead(nn.Module):
-    """
-    Corrects the warped latent.  Takes warped_z as input, outputs an additive
-    residual of the same shape (C_z, H_z, W_z).
-    """
-
-    def __init__(self, c_z: int):
-        super().__init__()
-        self.net = nn.Sequential(
-            nn.Conv2d(c_z, c_z * 2, kernel_size=3, padding=1),
-            nn.ReLU(inplace=True),
-            nn.Conv2d(c_z * 2, c_z, kernel_size=3, padding=1),
-        )
-
-    def forward(self, warped_z: torch.Tensor) -> torch.Tensor:
-        return self.net(warped_z)
-
-
-class StateHead(nn.Module):
-    """
-    Auxiliary head: predicts per-object state (location + velocity) from the
-    global average of the ConvLSTM hidden state.
-
-    Output: (B, N_max, state_dim) — state_dim = 6 (x,y,z, vx,vy,vz)
-    """
-
-    def __init__(self, c_lstm: int, n_max: int = 6, state_dim: int = 6):
-        super().__init__()
-        self.n_max = n_max
-        self.state_dim = state_dim
-        self.net = nn.Sequential(
-            nn.Linear(c_lstm, 256),
-            nn.ReLU(inplace=True),
-            nn.Linear(256, n_max * state_dim),
-        )
-
-    def forward(self, h: torch.Tensor) -> torch.Tensor:
-        """h: (B, C_lstm, H_z, W_z)"""
-        pooled = h.mean(dim=(-2, -1))          # (B, C_lstm)
-        out = self.net(pooled)                  # (B, N_max * state_dim)
-        return out.view(-1, self.n_max, self.state_dim)
-
-
-class CollisionHead(nn.Module):
-    """
-    Predicts collision probability (scalar per frame) using focal loss supervision.
-    Returns raw logits (apply sigmoid for probability).
-    """
-
-    def __init__(self, c_lstm: int):
-        super().__init__()
-        self.net = nn.Sequential(
-            nn.Linear(c_lstm, 64),
-            nn.ReLU(inplace=True),
-            nn.Linear(64, 1),
-        )
-
-    def forward(self, h: torch.Tensor) -> torch.Tensor:
-        """h: (B, C_lstm, H_z, W_z) → (B,) logits"""
-        pooled = h.mean(dim=(-2, -1))     # (B, C_lstm)
-        return self.net(pooled).squeeze(1)
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# TemporalModel
-# ─────────────────────────────────────────────────────────────────────────────
-
-class TemporalModel(nn.Module):
-    """
-    Full temporal prediction model.
-
-    At each step t it:
-      1. Projects z_t to C_lstm channels via a 1×1 conv.
-      2. Runs a ConvLSTM step to update (h_t, c_t).
-      3. Predicts flow_z, occlusion mask, collision logit, object states.
-      4. Warps z_t using flow_z → warped_z.
-      5. ResidualHead(warped_z) → residual.
-      6. final_z = warped_z * mask + residual * (1 - mask).
-      7. Optionally decodes final_z to a predicted frame (when vae is provided).
-    """
-
-    def __init__(self, c_z: int = 32, c_lstm: int = 64,
-                 max_disp: float = 1.0, n_max: int = 6, state_dim: int = 6):
-        super().__init__()
+        self.encoder = VAE3DEncoder(channels=(64, 128, 256), c_z = c_z)
+        self.decoder = VAE3DDecoder(channels=(64, 128, 256), c_z = c_z)
         self.c_z = c_z
-        self.c_lstm = c_lstm
 
-        self.input_proj = nn.Conv2d(c_z, c_lstm, kernel_size=1)
-        self.conv_lstm = ConvLSTMCell(c_lstm, c_lstm)
+    def reparameterise(self, mu: torch.Tensor, log_var: torch.Tensor) -> torch.Tensor:
+        """ 
+        We already have mu and std at this point. The obvious way to get the z would be 
+        to run the command below: 
+            z = torch.normal(mu, std)
+        However, we cannot compute the gradients from this during training 
+        If we attempt to change the mu a tiny bit, we can't track 
+        how much the z would move. 
 
-        self.flow_head = FlowHead(c_lstm, max_disp)
-        self.occ_head = OcclusionHead(c_lstm)
-        self.residual_head = ResidualHead(c_z)
-        self.state_head = StateHead(c_lstm, n_max, state_dim)
-        self.collision_head = CollisionHead(c_lstm)
+        Because of this reason, the gradients that we compute starting from the reconstructed image 
+        won't move towards to  encoder. 
 
-    def init_state(self, batch_size: int, h_z: int, w_z: int,
-                   device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
-        return self.conv_lstm.init_state(batch_size, h_z, w_z, device)
+            Encoder -> mu, std -> z = torch.normal(mu, std) -> Decoder(z) -> Recons -> Loss(Recons, Original) --------+
+                                                                                                                      |
+                                                                                                                      |
+                                  xxxxxxxxxxxxxxxxxxxxxxxxx  <------------------------------ Gradients ---------------+  
 
-    def step(self, z_t: torch.Tensor,
-             state: tuple[torch.Tensor, torch.Tensor],
-             vae_decoder: nn.Module = None):
+        The decoder would still learn because gradients reach it from the loss. 
+        But the encoder would get no signal from the reconstruction loss. 
+        It would never learn which mu and std make good reconstructions.       
+
+        The trick is to draw the randomness first, separately, 
+        from a fixed distribution that has nothing to do with the network 
+        and build z from it.
+
+            Encoder -> mu, std -> z =     mu + eps * std    -> Decoder(z) -> Recons -> Loss(Recons, Original) --------+
+              ^                                                                                                       |
+              |                                                                                                       |
+              +--------------------------------------------------------------------------- Gradients -----------------+          
+
         """
-        Single forward step.
+        if self.training:
+            var = torch.exp(log_var)
+            std = torch.sqrt(var)
+            eps = torch.randn_like(std)
+            z = mu + eps * std
+        else: 
+            z = mu
+        return z
 
-        Args:
-            z_t        : (B, C_z, H_z, W_z)
-            state      : (h, c) from previous step
-            vae_decoder: if provided, decodes final_z to pixel space
+    def encode(self, x: torch.Tensor):
+        """ 
+        Inputs: 
+            x: 
 
-        Returns dict with keys:
-            flow_z, mask, warped_z, residual, final_z,
-            collision_logit, state_pred, predicted_frame (if vae_decoder given),
-            new_state
+        Outputs: 
+            z: 
         """
-        x = self.input_proj(z_t)
-        h, c = self.conv_lstm(x, state)
+        mu, log_var = self.encoder(x)
+        z = self.reparameterise(mu, log_var)
+        return z, mu, log_var
 
-        flow_z = self.flow_head(h)
-        mask = self.occ_head(h)
-        collision_logit = self.collision_head(h)
-        state_pred = self.state_head(h)
+    def decode(self, z: torch.Tensor) -> torch.Tensor:
+        recon = self.decoder(z)
+        return recon
 
-        warped_z = backward_warp(z_t, flow_z)
-        residual = self.residual_head(warped_z)
-        final_z = warped_z * mask + residual * (1.0 - mask)
+    def forward(self, x: torch.Tensor):
+        z, mu, log_var = self.encode(x)
+        recon = self.decode(z)
+        return recon, mu, log_var
 
-        out = {
-            "flow_z": flow_z,
-            "mask": mask,
-            "warped_z": warped_z,
-            "residual": residual,
-            "final_z": final_z,
-            "collision_logit": collision_logit,
-            "state_pred": state_pred,
-            "new_state": (h, c),
-        }
-
-        if vae_decoder is not None:
-            out["predicted_frame"] = vae_decoder(final_z)
-
-        return out
-
-    def forward(self, z_seq: torch.Tensor, state=None, vae_decoder=None):
+    @staticmethod
+    def kl_loss(mu: torch.Tensor, log_var: torch.Tensor) -> torch.Tensor:
+        """ 
+        KL Divergence measures how different one probability distribution is from 
+        another probability distribution. In a VAE, we have two distributions: 
+            q(z | x): The encoder's gaussian distribution for one element in the latent z
+            p(z): The standrad gaussian distribution: N(0, 1)
+        
+        KL(q | p) measures how far is the encoder's bell curve from N(0, 1)
+        Training the model with this loss function will try to pull mu toward 0 
+        and std toward 1. But the reconstruction loss will pull these the other way. 
+        So the KL loss and reconstruction loss settle at a compromise rather than 
+        making mu = 0 and std = 1 exactly. 
         """
-        Unroll over a sequence of latents.
-
-        Args:
-            z_seq      : (B, T, C_z, H_z, W_z)
-            state      : initial (h, c); if None, zeros are used
-            vae_decoder: optional VAEDecoder for pixel-space output
-
-        Returns:
-            outputs : list of T-1 step dicts (step from t=0 predicts t=1, etc.)
-            final_state : (h, c) after last step
-        """
-        B, T, C_z, H_z, W_z = z_seq.shape
-        if state is None:
-            state = self.init_state(B, H_z, W_z, z_seq.device)
-
-        outputs = []
-        for t in range(T - 1):
-            out = self.step(z_seq[:, t], state, vae_decoder)
-            state = out["new_state"]
-            outputs.append(out)
-
-        return outputs, state
+        return -0.5 * torch.mean(1 + log_var - mu.pow(2) - log_var.exp())
