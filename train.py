@@ -1,21 +1,3 @@
-"""
-train.py — Train the VAE on CLEVRER frames (reconstruction + KL + perceptual).
-
-Single-GPU usage
-----------------
-  python train.py --img_h 160 --img_w 240 --batch_size 8 --epochs 50
-
-Multi-GPU usage (DDP via torchrun)
------------------------------------
-  torchrun --nproc_per_node=8 train.py --img_h 160 --img_w 240 --batch_size 8 --epochs 50
-
-Notes
------
-  - batch_size is *per GPU*. Effective batch = batch_size × nproc_per_node.
-  - Checkpoints and prints are only written by rank 0.
-  - DDP is only active when launched with torchrun.
-"""
-
 import os
 import torch
 import torch.nn.functional as F
