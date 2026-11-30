@@ -26,8 +26,8 @@ def get_args():
                    help="Cap the total number of videos used (e.g. 5 for quick local tests). "
                         "Applied after folder filtering.")
 
-    p.add_argument("--img_h", type=int, default=320, help="Frame height after resize")
-    p.add_argument("--img_w", type=int, default=480, help="Frame width after resize")
+    p.add_argument("--img_h", type=int, default=160, help="Frame height after resize")
+    p.add_argument("--img_w", type=int, default=240, help="Frame width after resize")
     p.add_argument("--c_z", type=int, default=32, help="VAE latent channels")
     
     p.add_argument("--epochs", type=int, default=50)

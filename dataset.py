@@ -1,11 +1,10 @@
 import os
 import glob
 import random
-import numpy as np
 import torch
 from torch.utils.data import Dataset
-import torchvision.io as tv_io
 import torchvision.transforms.functional as TF
+from torchcodec.decoders import VideoDecoder
 
 
 SPLIT_DIRS = {
@@ -31,31 +30,43 @@ def find_mp4s(data_root: str, split: str,
     return paths
 
 
-def load_frames(mp4_path: str, img_h: int, img_w: int) -> torch.Tensor:
+def load_clip(mp4_path: str, seq_len: int, img_h: int, img_w: int,
+              random_start: bool = True) -> torch.Tensor:
     """
-    Decode all frames from an MP4 and return (T, 3, H, W) float32 in [0, 1].
-    Falls back to cv2 if torchvision cannot read the file.
-    """
-    try:
-        frames, _, _ = tv_io.read_video(mp4_path, pts_unit="sec", output_format="TCHW")
-        frames = frames.float() / 255.0
-    except Exception:
-        import cv2
-        cap = cv2.VideoCapture(mp4_path)
-        buf = []
-        while True:
-            ok, frame = cap.read()
-            if not ok:
-                break
-            frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            frame_rgb = cv2.resize(frame_rgb, (img_w, img_h), interpolation=cv2.INTER_AREA)
-            buf.append(frame_rgb)
-        cap.release()
-        arr = np.stack(buf, axis=0).astype(np.float32) / 255.0  # (T, img_h, img_w, 3)
-        frames = torch.from_numpy(arr).permute(0, 3, 1, 2)       # (T, 3, img_h, img_w)
+    Decode only seq_len consecutive frames from an MP4 and return them as
+    (T, 3, img_h, img_w) float32 in [0, 1].
 
-    T, C, H, W = frames.shape
-    if H != img_h or W != img_w:
+    How it works:
+        1. VideoDecoder opens the file and reads its header. Nothing is decoded yet.
+        2. A start frame is picked (random if random_start, else 0).
+        3. get_frames_in_range jumps to the keyframe before `start`, decodes
+           forward to `start`, and returns frames start .. start + T - 1.
+           Frames after the clip are never decoded.
+        4. Only these T frames are resized.
+
+    seek_mode="approximate": the position of a frame is computed from the frame
+    rate in the header (frame 40 at 25 fps -> 1.6 s) instead of scanning the
+    whole file to build an exact table of frame positions. Exact for
+    constant-frame-rate videos such as CLEVRER.
+
+    random_start: a random start in [0, T_full - T] gives a different clip of
+    the video each epoch, so over training every part of each video is seen.
+    With start = 0 the model would only ever see the first T frames.
+    """
+    decoder = VideoDecoder(mp4_path, seek_mode="approximate", dimension_order="NCHW")
+    T_full = len(decoder)
+
+    T = min(seq_len, T_full)
+    if random_start and T_full > T:
+        start = random.randint(0, T_full - T)
+    else:
+        start = 0
+
+    # (T, 3, H, W) uint8 in [0, 255]
+    frames = decoder.get_frames_in_range(start, start + T).data
+    frames = frames.float() / 255.0
+
+    if frames.shape[-2] != img_h or frames.shape[-1] != img_w:
         frames = TF.resize(frames, [img_h, img_w], antialias=True)
 
     return frames
@@ -100,12 +111,4 @@ class VideoDataset(Dataset):
         return len(self.mp4_paths)
 
     def __getitem__(self, idx: int) -> torch.Tensor:
-        frames = load_frames(self.mp4_paths[idx], self.img_h, self.img_w)
-        T_full = frames.shape[0]
-
-        T = min(self.seq_len, T_full)
-        if self.random_start and T_full > T:
-            start = random.randint(0, T_full - T)
-        else:
-            start = 0
-        return frames[start:start + T]  # (T, 3, H, W)
+        return load_clip(self.mp4_paths[idx], self.seq_len, self.img_h, self.img_w, random_start=self.random_start)

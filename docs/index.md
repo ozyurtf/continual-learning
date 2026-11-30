@@ -20,24 +20,39 @@ h4 .anchor, h5 .anchor, h6 .anchor,
 ## Dataset
 The full dataset can be downloaded from here: [http://clevrer.csail.mit.edu](http://clevrer.csail.mit.edu).  
 
-## VAE
-Instead of working with high-resolution pixel space, I trained VAE to represent the frames in a lower dimensional latent space and make the training faster, more efficient and cheaper. After training it for ~300 epochs, the reconstructed frames from the test set latents are shown below. The ones on the left are ground truth test frames and the ones on the right are reconstructed by the decoder.
+## 3D VAE
 
+#### Pipeline
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ozyurtf/continual-learning/main/figures/vae-reconstruction.png" alt="VAE Reconstruction">
+  <img src="https://raw.githubusercontent.com/ozyurtf/continual-learning/main/figures/vae3d-pipeline.svg" alt="3D VAE pipeline">
 </p>
 
-## Loss Functions
-- **Reconstruction loss:** Pixel-wise L1 loss between the frames decoded from the latents and the actual frames. 
-- **Perceptual loss:** L1 loss between the feature maps of the predicted frame and the feature maps of the ground truth frame that are extracted from a pretrained DINOv2 model. It's internal features respond to edges, textures, shapes, and structure, not individual pixel values. This loss can help us to force VAE decoder to reconstruct the frames that look structurally similar to the target frames.
-- **KL divergence:** Forces the latents to follow a standard gaussian distribution to ensure standardized latent space. 
+#### ResBlock
+<p align="center">
+  <img src="https://raw.githubusercontent.com/ozyurtf/continual-learning/main/figures/vae3d-resblock.svg" alt="ResBlock">
+</p>
 
-## Training
-```bash
-./run_train_vae.sh
-```
+#### Attention
+<p align="center">
+  <img src="https://raw.githubusercontent.com/ozyurtf/continual-learning/main/figures/vae3d-attention.svg" alt="Self-attention">
+</p>
 
-## Notes 
-- Consider the impact of using 3D VAE instead of 2D VAE
-- Consider integrating adversarial loss to VAE: 
-  - Total Loss = L1 loss (reconstruction) + λ₁ × Perceptual loss (feature similarity) + λ₂ × Adversarial loss (fooling discriminator)
+
+#### Receptive Field
+<p align="center">
+  <img src="https://raw.githubusercontent.com/ozyurtf/continual-learning/main/figures/vae3d-receptive-field.svg" alt="Receptive field">
+</p>
+
+
+#### Sampling
+<p align="center">
+  <img src="https://raw.githubusercontent.com/ozyurtf/continual-learning/main/figures/vae3d-sampling.svg" alt="Sampling z">
+</p>
+
+#### Losses
+<p align="center">
+  <img src="https://raw.githubusercontent.com/ozyurtf/continual-learning/main/figures/vae3d-losses.svg" alt="Loss functions">
+</p>
+
+
+## Latent Diffusion Transformer for Video Generation

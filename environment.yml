@@ -10,3 +10,5 @@ dependencies:
 - numpy
 - opencv
 - tqdm
+- ffmpeg
+- torchcodec

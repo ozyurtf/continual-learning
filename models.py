@@ -3,14 +3,17 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 class VAE2DEncoder(nn.Module):
+    """ 
+    
+    """
     def __init__(self, c_z: int = 32):
         super().__init__()
         self.net = nn.Sequential(
-            nn.Conv2d(3, 32, kernel_size=4, stride=2, padding=1),
+            nn.Conv2d(3, 32, kernel_size=(4, 4), stride=(2, 2), padding=(1,1)),
             nn.LeakyReLU(0.2, inplace=True),
-            nn.Conv2d(32, 64, kernel_size=4, stride=2, padding=1),
+            nn.Conv2d(32, 64, kernel_size=(4, 4), stride=(2, 2), padding=(1,1)),
             nn.LeakyReLU(0.2, inplace=True),
-            nn.Conv2d(64, 2 * c_z, kernel_size=4, stride=2, padding=1),
+            nn.Conv2d(64, 2 * c_z, kernel_size=(4, 4), stride=(2, 2), padding=(1,1)),
         )
         self.c_z = c_z
 
@@ -24,11 +27,11 @@ class VAE2DDecoder(nn.Module):
     def __init__(self, c_z: int = 32):
         super().__init__()
         self.net = nn.Sequential(
-            nn.ConvTranspose2d(c_z, 64, kernel_size=4, stride=2, padding=1),
+            nn.ConvTranspose2d(c_z, 64, kernel_size=(4, 4), stride=(2, 2), padding=(1,1)),
             nn.ReLU(inplace=True),
-            nn.ConvTranspose2d(64, 32, kernel_size=4, stride=2, padding=1),
+            nn.ConvTranspose2d(64, 32, kernel_size=(4, 4), stride=(2, 2), padding=(1,1)),
             nn.ReLU(inplace=True),
-            nn.ConvTranspose2d(32, 3, kernel_size=4, stride=2, padding=1),
+            nn.ConvTranspose2d(32, 3, kernel_size=(4, 4), stride=(2, 2), padding=(1,1)),
             nn.Sigmoid(),
         )
 
@@ -108,7 +111,7 @@ class SelfAttention(nn.Module):
 
 class Upsample(nn.Module):
     """
-    Doubles height and width (nearest neighbour), followed by a 3x3 convolution.
+    Doubles height and width (nearest neighbour) and pplies a 3x3x3 convolution.
     """
 
     def __init__(self, ch: int):
@@ -123,86 +126,75 @@ class Upsample(nn.Module):
 
 class ResBlock(nn.Module):
     """
-    Residual block: two 3x3 convolutions.
+    Residual block: two 3x3x3 convolutions.
     """
     def __init__(self, in_ch: int, out_ch: int, groups: int = 32):
         super().__init__()
-
         self.norm1 = nn.GroupNorm(groups, in_ch)
         self.conv1 = nn.Conv3d(in_ch, out_ch, padding=(1, 1, 1), kernel_size=(3, 3, 3),  stride = (1, 1, 1))
         self.norm2 = nn.GroupNorm(groups, out_ch)
         self.conv2 = nn.Conv3d(out_ch, out_ch, padding=(1, 1, 1), kernel_size=(3, 3, 3), stride = (1, 1, 1))
-
         self.skip = nn.Conv3d(in_ch, out_ch, kernel_size=1) if in_ch != out_ch else nn.Identity()
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         h = self.norm1(x)
         h = F.silu(h)
         h = self.conv1(h)
-
         h = self.norm2(h)
         h = F.silu(h)
         h = self.conv2(h)
-
         h = self.skip(x) + h
         return h
 
 
 class VAE3DEncoder(nn.Module):
+    """
+    Args:
+        x: The input clip, a float tensor of shape (batch_size, in_channels, frames, H, W)
+
+    Outputs:
+        Let's say we want encoder to take the 4 frames with a shape of (3, 4, 160, 240) and
+        convert them into a latent with a shape of (c_z, 1, 40, 60). In that case, the encoder 
+        produces these outputs for one clip:
+            mu: (c_z, 1, 40, 60)
+            log_var: (c_z, 1, 40, 60)
+
+        Note that exp(log_var) overflows to inf in float32 once log_var > ~88.
+        That's why it's clamped before returning.
+        With the batch dimension included, these become (batch_size, c_z, 1, 40, 60).
+        
+        The encoder does not produce z itself. z is sampled later in VAE3D.reparameterise() 
+        from these outputs, and it has the same shape:
+            z: (c_z, 1, 40, 60)
+
+        Each element z[i][0][j][k] in the latent z is a sample 
+        drawn from a gaussian distribution with:
+            µ = mu[i][0][j][k] mean and 
+            σ = std[i][0][j][k] standard deviation
+    """
     def __init__(self, channels=(64, 128, 256), c_z: int = 32, use_attention: bool = True):
         super().__init__()
         c0, c1, c2 = channels
-
-        #          (H + 2 * padding - kernel size) 
-        # H_new = --------------------------------- + 1 
-        #                       stride
-
-        # 3  x 4 x 160 x 240 ->
-        # c0 x 4 x 160 x 240
         self.conv_in = nn.Conv3d(3, c0, padding=(1, 1, 1), kernel_size=(3, 3, 3), stride = (1, 1, 1))
-
-        # Encoder: 
-        # c0 x 4 x 160 x 240 -> 
-        # c0 x 4 x 160 x 240 
         self.enc160 = nn.ModuleList([
-            ResBlock(c0, c0), 
+            ResBlock(c0, c0),
             ResBlock(c0, c0)]
         )
-        # c0 x 4 x 160 x 240 ->
-        # c0 x 2 x 80  x 120
         self.down80 = nn.Conv3d(c0, c0, padding=(0, 1, 1), kernel_size=(2, 4, 4), stride = (2, 2, 2))
-
-        # c0 x 2 x 80  x 120 -> 
-        # c1 x 2 x 80  x 120
         self.enc80 = nn.ModuleList([
-            ResBlock(c0, c1), 
+            ResBlock(c0, c1),
             ResBlock(c1, c1)]
         )
-
-        # c1 x 2 x 80 x 120 -> 
-        # c1 x 1 x 40 x 60
         self.down40 = nn.Conv3d(c1, c1, padding=(0, 1, 1), kernel_size=(2, 4, 4), stride = (2, 2, 2))
-
-        # c1 x 1 x 40 x 60 -> 
-        # c2 x 1 x 40 x 60
         self.enc40 = nn.ModuleList([
-            ResBlock(c1, c2), 
+            ResBlock(c1, c2),
             ResBlock(c2, c2)]
         )
-
-        # c2 x 1 x 40 x 60 -> 
-        # c2 x 1 x 40 x 60
         self.mid = ResBlock(c2, c2)
-
-        # c2 x 1 x 40 x 60 -> 
-        # c2 x 1 x 40 x 60
         self.mid_attn = SelfAttention(c2) if use_attention else nn.Identity()
-
-        # c2   x 1 x 40 x 60 -> 
-        # 2c_z x 1 x 40 x 60
         self.conv_out = nn.Sequential(
-            nn.GroupNorm(32, c2), 
-            nn.SiLU(), 
+            nn.GroupNorm(32, c2),
+            nn.SiLU(),
             nn.Conv3d(c2, 2 * c_z, padding=(1, 1, 1), kernel_size=(3, 3, 3), stride = (1, 1, 1))
         )
 
@@ -213,28 +205,6 @@ class VAE3DEncoder(nn.Module):
         return h
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """
-        Args:
-            x: The input clip, a float tensor of shape (batch_size, in_channels, frames, H, W)
-
-        Outputs:
-            Let's say we want encoder to take the 4 frames with a shape of (3, 4, 160, 240) and 
-            convert them into a latent with a shape of (c_z, 1, 40, 60). In that case, the encoder 
-            produces these outputs for one clip:
-                mu: (c_z, 1, 40, 60)
-                log_var: (c_z, 1, 40, 60)
-
-            With the batch dimension included, these become (batch_size, c_z, 1, 40, 60).
-
-            The encoder does not produce z itself. z is sampled later in VAE3D.reparameterise 
-            from these outputs, and it has the same shape:
-                z: (c_z, 1, 40, 60)
-
-            Each element z[i][0][j][k] in the latent z is a sample 
-            drawn from a gaussian distribution with:
-                µ = mu[i][0][j][k] mean and 
-                σ = std[i][0][j][k] standard deviation
-        """
         h = self.conv_in(x)
         h = self.run(self.enc160, h)
         h = self.down80(h)
@@ -245,65 +215,40 @@ class VAE3DEncoder(nn.Module):
         h = self.mid_attn(h)
         h = self.conv_out(h)
         mu, log_var = h.chunk(2, dim = 1)
+        log_var = log_var.clamp(-30.0, 20.0)
         return mu, log_var
 
 
 class VAE3DDecoder(nn.Module):
+    """
+    Args:
+        x: the input image, a float tensor of shape (batch_size, in_channels, H, W)
+    """    
     def __init__(self, channels=(64, 128, 256), c_z: int = 32, use_attention: bool = True):
         super().__init__()
         c0, c1, c2 = channels
-
-        # c_z x 1 x 40 x 60 ->
-        # c2  x 1 x 40 x 60
-        self.conv_in = nn.Conv3d(c_z, c2, padding=(1, 1, 1), kernel_size=(3, 3, 3), stride = (1, 1, 1))         
-        
-        # c2 x 1 x 40 x 60 -> 
-        # c2 x 1 x 40 x 60
-        self.mid_attn = SelfAttention(c2) if use_attention else nn.Identity()        
-
-        # c2 x 1 x 40 x 60 -> 
-        # c2 x 1 x 40 x 60
+        self.conv_in = nn.Conv3d(c_z, c2, padding=(1, 1, 1), kernel_size=(3, 3, 3), stride = (1, 1, 1))
+        self.mid_attn = SelfAttention(c2) if use_attention else nn.Identity()
         self.mid = ResBlock(c2, c2)
-
-        # c2 x 1 x 40 x 60 -> 
-        # c2 x 1 x 40 x 60
         self.dec40 = nn.ModuleList([
-            ResBlock(c2, c2), 
+            ResBlock(c2, c2),
             ResBlock(c2, c2)
         ])
-
-        # c2 x 1 x 40 x 60 -> 
-        # c2 x 2 x 80 x 120
         self.up80 = Upsample(c2)
-
-        # c2 x 2 x 80 x 120 -> 
-        # c1 x 2 x 80 x 120
         self.dec80 = nn.ModuleList([
-            ResBlock(c2, c1), 
+            ResBlock(c2, c1),
             ResBlock(c1, c1)
         ])
-
-        # c1 x 2 x 80 x 120 -> 
-        # c1 x 4 x 160 x 240
         self.up160 = Upsample(c1)
-
-        # c1 x 4 x 160 x 240 -> 
-        # c0 x 4 x 160 x 240
         self.dec160 = nn.ModuleList([
-            ResBlock(c1, c0), 
+            ResBlock(c1, c0),
             ResBlock(c0, c0)
         ])
-
-        # c0 x 4 x 160 x 240 -> 
-        # 3  x 4 x 160 x 240
         self.conv_out = nn.Sequential(
-            nn.GroupNorm(32, c0), 
-            nn.SiLU(), 
+            nn.GroupNorm(32, c0),
+            nn.SiLU(),
             nn.Conv3d(c0, 3, padding=(1, 1, 1), kernel_size=(3, 3, 3), stride = (1, 1, 1))
-        )             
-
-        # 3  x 4 x 160 x 240 -> 
-        # 3  x 4 x 160 x 240
+        )
         self.sigmoid = nn.Sigmoid()
 
     @staticmethod
@@ -313,10 +258,6 @@ class VAE3DDecoder(nn.Module):
         return h
 
     def forward(self, z: torch.Tensor) -> torch.Tensor:
-        """
-        Args:
-            x: the input image, a float tensor of shape (batch_size, in_channels, H, W)
-        """
         h = self.conv_in(z)
         h = self.mid_attn(h)
         h = self.mid(h)
