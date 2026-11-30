@@ -8,10 +8,6 @@ The full dataset can be downloaded from here: [http://clevrer.csail.mit.edu](htt
   <img src="figures/vae3d-pipeline.svg" alt="3D VAE pipeline">
 </p>
 
-#### ResBlock
-<p align="center">
-  <img src="figures/vae3d-resblock.svg" alt="ResBlock">
-</p>
 
 #### Attention
 <p align="center">
@@ -28,11 +24,6 @@ The full dataset can be downloaded from here: [http://clevrer.csail.mit.edu](htt
 #### Sampling
 <p align="center">
   <img src="figures/vae3d-sampling.svg" alt="Sampling z">
-</p>
-
-#### Losses
-<p align="center">
-  <img src="figures/vae3d-losses.svg" alt="Loss functions">
 </p>
 
 
