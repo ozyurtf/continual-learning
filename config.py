@@ -37,6 +37,9 @@ def get_args():
                    help="KL divergence weight")
     p.add_argument("--w_perceptual", type=float, default=0.1,
                    help="Perceptual loss weight (0 = disabled)")
+    p.add_argument("--precision", default="bf16", choices=["bf16", "fp32"],
+                   help="bf16 = mixed precision with autocast (CUDA only; weights and "
+                        "optimizer stay fp32). fp32 = no autocast.")
 
     p.add_argument("--checkpoint", default=None,
                    help="Path to checkpoint to resume from")

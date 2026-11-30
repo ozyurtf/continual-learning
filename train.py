@@ -37,8 +37,12 @@ def unwrap(model):
 
 
 def train_vae(args, device):
+    # bf16 autocast only on CUDA; MPS and CPU fall back to fp32.
+    use_bf16 = args.precision == "bf16" and device.type == "cuda"
+
     if is_main():
         print(f"[VAE] device={device}  img={args.img_h}×{args.img_w}  c_z={args.c_z}  "
+              f"precision={'bf16' if use_bf16 else 'fp32'}  "
               f"world_size={dist.get_world_size() if is_ddp() else 1}")
 
     dataset = VideoDataset(
@@ -90,18 +94,29 @@ def train_vae(args, device):
 
         for frames in tqdm(loader, desc=f"Epoch {epoch}/{args.epochs}", leave=False, disable=not is_main()):
             frames = frames.permute(0, 2, 1, 3, 4).to(device)
-            recon, mu, log_var = vae(frames)
-            loss_recon = F.l1_loss(recon, frames)
-            loss_kl    = VAE3D.kl_loss(mu, log_var)
-            loss = loss_recon + args.beta_kl * loss_kl
-            if args.w_perceptual > 0:
-                B, C, T, H, W = frames.shape
-                recon_2d  = recon.permute(0, 2, 1, 3, 4).reshape(B * T, C, H, W)
-                frames_2d = frames.permute(0, 2, 1, 3, 4).reshape(B * T, C, H, W)
-                loss_perc = perceptual_loss(recon_2d, frames_2d)                
-                loss = loss + args.w_perceptual * loss_perc
-            else:
-                loss_perc = torch.tensor(0.0)
+
+            # Convs and matmuls run in bf16; weights, optimizer state, norms,
+            # softmax and losses stay in fp32.
+            with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
+                recon, mu, log_var = vae(frames)
+
+                # Back to fp32 so the bf16 rounding of the output (~1/256 near 1.0)
+                # doesn't enter the losses.
+                recon   = recon.float()
+                mu      = mu.float()
+                log_var = log_var.float()
+
+                loss_recon = F.l1_loss(recon, frames)
+                loss_kl    = VAE3D.kl_loss(mu, log_var)
+                loss = loss_recon + args.beta_kl * loss_kl
+                if args.w_perceptual > 0:
+                    B, C, T, H, W = frames.shape
+                    recon_2d  = recon.permute(0, 2, 1, 3, 4).reshape(B * T, C, H, W)
+                    frames_2d = frames.permute(0, 2, 1, 3, 4).reshape(B * T, C, H, W)
+                    loss_perc = perceptual_loss(recon_2d, frames_2d)
+                    loss = loss + args.w_perceptual * loss_perc
+                else:
+                    loss_perc = torch.tensor(0.0)
 
             optimizer.zero_grad()
             loss.backward()
