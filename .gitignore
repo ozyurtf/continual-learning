@@ -25,3 +25,6 @@ eval_vae*
 outputs
 __pycache__
 make_vae3d_figures.py
+video*
+logs
+generate.py
