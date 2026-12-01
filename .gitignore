@@ -28,3 +28,4 @@ make_vae3d_figures.py
 video*
 logs
 generate.py
+make_dit_figures.py
