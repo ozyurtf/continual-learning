@@ -15,7 +15,7 @@ import random
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from make_vae3d_figures import DARK_TEXT, SVG, num  # noqa: E402
+from make_vae3d_figures import DARK_TEXT, FOLLOW_SYSTEM_THEME, SVG, num  # noqa: E402
 
 PAST, FUT, PU, GRY = "#1D9E75", "#D85A30", "#7F77DD", "#888780"
 AMB, BP, BROWN = "#EF9F27", "#993C1D", "#854F0B"
@@ -36,7 +36,7 @@ class Fig(SVG):
                 ".tp{fill:#e6edf3}"
                 ".cell{fill:#2c2c2a;stroke:#0d1117}.ovl{stroke:#0d1117}"
                 ".band{fill:#161b22;stroke:#30363d}}")
-        return super().css() + light + dark
+        return super().css() + light + (dark if FOLLOW_SYSTEM_THEME else "")
 
     def raw(self, s):
         self.parts.append(s)
