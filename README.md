@@ -28,10 +28,10 @@ The full dataset can be downloaded from here: [http://clevrer.csail.mit.edu](htt
 
 
 #### Reconstruction
-A validation video that was not seen by the 3D VAE during training is reconstructed below. Every 4 frames are encoded into one 32×1×40×60 latent and decoded back. Both sides are shown at 160×240 which is the the resolution the 3D VAE works at.
+A validation video that was not seen by the 3D VAE during training is reconstructed below. Every 4 frames are encoded into one 32×1×40×60 latent and decoded back. All panels are shown at 160×240 which is the the resolution the 3D VAE works at.
 
 <p align="center">
-  <img src="figures/vae3d-reconstruction.webp" width="496" alt="Original validation video and its reconstruction from latents">
+  <img src="figures/vae3d-reconstruction.webp" width="752" alt="Original validation video and its reconstructions after 20 epochs and before training">
 </p>
 
 
