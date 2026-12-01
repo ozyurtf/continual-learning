@@ -1643,8 +1643,8 @@
 <rect x="635" y="560" width="6" height="6" fill="#9c9c98"/>
 <rect x="641" y="560" width="6" height="6" fill="#464642"/>
 <rect x="591.5" y="528.5" width="57" height="39" rx="3" fill="none" stroke="#888780" stroke-width="2"/>
-<text x="500" y="582" class="tp" text-anchor="middle">predicted noise ε̂</text>
-<text x="180" y="544" class="tp" text-anchor="middle">remove part of ε̂ from the future,</text>
+<text x="500" y="582" class="tp" text-anchor="middle">predicted noise</text>
+<text x="180" y="544" class="tp" text-anchor="middle">remove part of the predicted noise,</text>
 <text x="180" y="561" class="tp" text-anchor="middle">lower t, and run the step again</text>
 <text x="180" y="578" class="ts tx-1D9E75" text-anchor="middle">(the past is read again every step)</text>
 <path d="M651 548 L664 548 L664 208 L652 208" fill="none" stroke-width="1.4" stroke="#7F77DD"/>

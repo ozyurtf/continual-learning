@@ -252,7 +252,7 @@ def fig_training():
     noisy = [[a * lat[4 + i][k] + b * e for k, e in enumerate(eps[i])] for i in range(4)]
     pred = [[0.85 * e + 0.35 * rng.gauss(0, 1) for e in eps[i]] for i in range(4)]
 
-    s = Fig(680, 846, "One training step of the latent diffusion transformer",
+    s = Fig(680, 858, "One training step of the latent diffusion transformer",
             "32 frames are split into past and future and encoded by the frozen VAE into 8 latents. Only the "
             "future latents get noise. All latents are cut into tokens and go through the DiT block (spatial "
             "attention, temporal attention, MLP, repeated L times). The predicted noise at the future positions "
@@ -263,7 +263,7 @@ def fig_training():
     # 1. frames
     s.text(180, 22, "past: 16 frames", "th", anchor="middle", fill=PAST)
     s.text(500, 22, "future: 16 frames (target)", "th", anchor="middle", fill=FUT)
-    dashed_line(s, 340, 12, 340, 384)
+    dashed_line(s, 340, 12, 340, 396)
     frames_row(s, 32, 0, 32)
 
     # 2. frozen VAE encoder
@@ -278,10 +278,12 @@ def fig_training():
     for i in range(4):
         tile(s, cx(4 + i) - 27, 182, eps[i], GRY)
     s.text(500, 234, "ε = torch.randn, one tile per future latent", "ts", anchor="middle")
+    # Everything below the ε label moves down 12 px so the arrows start under the label.
+    s.raw('<g transform="translate(0,12)">')
     for i in range(4):
-        s.arrow(cx(4 + i), 222, cx(4 + i), 240, GRY, width=1.2)
+        s.arrow(cx(4 + i), 228, cx(4 + i), 240, GRY, width=1.2)
         tile(s, cx(4 + i) - 27, 246, noisy[i], FUT)
-        s.path(f"M{cx(i)} 136 L{cx(i)} 240", stroke=PAST, width=1.2, dash="3 3", arrow=True)
+        s.path(f"M{cx(i)} 124 L{cx(i)} 240", stroke=PAST, width=1.2, dash="3 3", arrow=True)
         tile(s, cx(i) - 27, 246, lat[i], PAST)
     s.text(180, 298, "past stays clean", "ts", anchor="middle", fill=PAST)
     s.text(500, 298, "noisy future = a · future + b · ε", "ts", anchor="middle", fill=FUT)
@@ -325,7 +327,7 @@ def fig_training():
         s.line(x + 12, 666, x - 12, 690, stroke=GRY, width=1.5)
         tile(s, cx(4 + i) - 27, 660, pred[i], FUT)
     s.text(180, 714, "output at past positions: thrown away", "ts", anchor="middle")
-    s.text(500, 714, "predicted ε̂ (un-patchified)", "ts", anchor="middle", fill=FUT)
+    s.text(500, 714, "predicted ε (un-patchified)", "ts", anchor="middle", fill=FUT)
 
     # 9. loss and backpropagation
     for i in range(4):
@@ -333,15 +335,15 @@ def fig_training():
     s.text(500, 786, "real ε (the noise added in step 3)", "ts", anchor="middle")
     s.path("M352 678 L346 678 L346 750 L352 750", stroke=BP, width=1.5)
     s.arrow(346, 750, 318, 750, BP, width=1.2)
-    s.rect(112, 730, 202, 42, stroke=BP, sw=1.2, rx=8)
-    s.text(213, 748, "loss = mean (ε̂ − ε)²", "th", anchor="middle")
-    s.text(213, 764, "compares ε̂ with ε", "ts", anchor="middle")
-    s.path("M112 751 L6 751 L6 520 L8 520", stroke=BP, width=1.4, dash="5 3")
+    s.rect(40, 730, 274, 42, stroke=BP, sw=1.2, rx=8)
+    s.text(177, 748, "loss = mean (predicted ε − real ε)²", "tp", anchor="middle")
+    s.text(177, 764, "compares the two rows on the right", "ts", anchor="middle")
+    s.path("M40 751 L6 751 L6 520 L8 520", stroke=BP, width=1.4, dash="5 3")
     head(s, 12, 520, 0, BP)
-    s.text(213, 790, "dashed line: gradients flow back and", "ts", anchor="middle", fill=BP)
-    s.text(213, 804, "update the DiT (the VAE stays frozen)", "ts", anchor="middle", fill=BP)
+    s.text(177, 790, "dashed line: gradients flow back and", "ts", anchor="middle", fill=BP)
+    s.text(177, 804, "update the DiT (the VAE stays frozen)", "ts", anchor="middle", fill=BP)
 
-    s.raw("</g>")
+    s.raw("</g></g>")
     s.save("dit-training.svg")
 
 
@@ -421,8 +423,8 @@ def fig_generation():
     for i in range(4):
         s.arrow(cx(4 + i), 516, cx(4 + i), 526, GRY, width=1.2)
         tile(s, cx(4 + i) - 27, 530, [0.9 * e + 0.3 * rng.gauss(0, 1) for e in eps[i]], GRY)
-    s.text(500, 582, "predicted noise ε̂", "tp", anchor="middle")
-    s.text(180, 544, "remove part of ε̂ from the future,", "tp", anchor="middle")
+    s.text(500, 582, "predicted noise", "tp", anchor="middle")
+    s.text(180, 544, "remove part of the predicted noise,", "tp", anchor="middle")
     s.text(180, 561, "lower t, and run the step again", "tp", anchor="middle")
     s.text(180, 578, "(the past is read again every step)", "ts", anchor="middle", fill=PAST)
     s.path("M651 548 L664 548 L664 208 L652 208", stroke=PU, width=1.4)
