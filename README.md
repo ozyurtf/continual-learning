@@ -35,6 +35,6 @@ A validation video that was not seen by the 3D VAE during training is reconstruc
 </p>
 
 
-## Latent Diffusion Transformer for Video Generation
+## Latent Diffusion Transformer for (Future) Video Generation
 
 ## Q&A Head
