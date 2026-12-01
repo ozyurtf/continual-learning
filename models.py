@@ -354,3 +354,32 @@ class VAE3D(nn.Module):
         making mu = 0 and std = 1 exactly. 
         """
         return -0.5 * torch.mean(1 + log_var - mu.pow(2) - log_var.exp())
+
+
+# T = 1000 
+# betas = torch.linspace(1e-4, 0.02, T, device = device)
+# alphas = 1.0 - betas
+# alphas_bar = torch.cumprod(alphas, dim = 0)
+# sqrt_alphas_bar = alphas_bar.sqrt()
+# sqrt_one_minus_alphas_bar = (1.0 - alphas_bar).sqrt()
+
+
+# def diffusion_forward(z_0: torch.Tensor, t: torch.Tensor): 
+#     """
+#     Forward diffusion process for t step on the given a clean latent z_0.
+#     Returns the noised latent and the noise.
+#     """
+#     noise = torch.randn_like(z_0)
+#     a = sqrt_alphas_bar[t].view(-1, 1, 1, 1, 1)
+#     s = sqrt_one_minus_alphas_bar[t].view(-1, 1, 1, 1, 1)
+#     z_t = a * z_0 + s * noise
+#     return z_t, noise
+
+
+# def timestep_embedding(t: torch.Tensor, dim: int) -> torch.Tensor:
+#     """Sinusoidal embedding of the timesteps t (shape: batch) into vectors of size dim."""
+#     half = dim // 2
+#     freqs = torch.exp(-math.log(10000) * torch.arange(half, device=t.device) / half)
+#     args = t[:, None].float() * freqs[None, :]
+#     return torch.cat([torch.sin(args), torch.cos(args)], dim=1)
+

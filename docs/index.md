@@ -56,4 +56,16 @@ A validation video that was not seen by the 3D VAE during training is reconstruc
 
 ## Latent Diffusion Transformer for (Future) Video Generation
 
+#### Training
+<p align="center">
+  <img src="https://raw.githubusercontent.com/ozyurtf/continual-learning/main/figures/dit-training.svg" alt="One training step of the latent diffusion transformer">
+</p>
+
+
+#### Generation
+<p align="center">
+  <img src="https://raw.githubusercontent.com/ozyurtf/continual-learning/main/figures/dit-generation.svg" alt="Generating 16 future frames with the latent diffusion transformer">
+</p>
+
+
 ## Q&A Head
