@@ -37,6 +37,12 @@ A validation video that was not seen by the 3D VAE during training is reconstruc
 
 ## Latent Diffusion Transformer for (Future) Video Generation
 
+#### Latent Patches
+<p align="center">
+  <img src="figures/dit-patches.svg" alt="Latent patches and position embeddings">
+</p>
+
+
 #### Training
 <p align="center">
   <img src="figures/dit-training.svg" alt="One training step of the latent diffusion transformer">
