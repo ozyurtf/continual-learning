@@ -147,10 +147,6 @@ class VAE3DEncoder(nn.Module):
 
 
 class VAE3DDecoder(nn.Module):
-    """
-    Args:
-        x: the input image, a float tensor of shape (batch_size, in_channels, H, W)
-    """    
     def __init__(self, channels=(64, 128, 256), c_z: int = 32, use_attention: bool = True):
         super().__init__()
         c0, c1, c2 = channels
@@ -199,10 +195,10 @@ class VAE3DDecoder(nn.Module):
 
 
 class VAE3D(nn.Module):
-    def __init__(self, c_z: int = 32):
+    def __init__(self, c_z: int = 32, channels: tuple = (64, 128, 256), use_attention = True):
         super().__init__()
-        self.encoder = VAE3DEncoder(channels=(64, 128, 256), c_z = c_z)
-        self.decoder = VAE3DDecoder(channels=(64, 128, 256), c_z = c_z)
+        self.encoder = VAE3DEncoder(channels = channels, c_z = c_z, use_attention = use_attention)
+        self.decoder = VAE3DDecoder(channels = channels, c_z = c_z, use_attention = use_attention)
         self.c_z = c_z
 
     def reparameterise(self, mu: torch.Tensor, log_var: torch.Tensor) -> torch.Tensor:
@@ -246,13 +242,6 @@ class VAE3D(nn.Module):
         return z
 
     def encode(self, x: torch.Tensor):
-        """ 
-        Inputs: 
-            x: 
-
-        Outputs: 
-            z: 
-        """
         mu, log_var = self.encoder(x)
         z = self.reparameterise(mu, log_var)
         return z, mu, log_var
@@ -282,12 +271,14 @@ class VAE3D(nn.Module):
         """
         return -0.5 * torch.mean(1 + log_var - mu.pow(2) - log_var.exp())
 
-
-class DiTBlock(nn.Module): 
-    def __init__(self): 
+    
+class DiTBlock(nn.Module):
+    def __init__(self):
+        super().__init__()
         self.norm_spatial  = nn.LayerNorm(512)
         self.norm_temporal = nn.LayerNorm(512)
-        self.linear1       = nn.Linear(128, 512)
+        self.norm_mlp      = nn.LayerNorm(512)
+        
         self.spatial_attn  = nn.MultiheadAttention(embed_dim = 512, num_heads = 8, batch_first = True)
         self.temporal_attn = nn.MultiheadAttention(embed_dim = 512, num_heads = 8, batch_first = True)
         self.mlp           = nn.Sequential(
@@ -295,13 +286,13 @@ class DiTBlock(nn.Module):
             nn.GELU(),
             nn.Linear(1024, 512)
         )
-        self.linear2       = nn.Linear(512, 128)
         self.time_mlp      = nn.Sequential(
             nn.Linear(128, 512), 
             nn.SiLU(), 
             nn.Linear(512, 512)
         )
 
+    @staticmethod
     def timestep_embedding(t: torch.Tensor, dim: int) -> torch.Tensor:
         """
         Sinusoidal embedding of the timesteps t (shape: batch) into vectors of size dim.
@@ -312,7 +303,7 @@ class DiTBlock(nn.Module):
         return torch.cat([torch.sin(args), torch.cos(args)], dim=1)           
 
         
-    def forward(self, z_combined, t): 
+    def forward(self, z_tokens, t): 
         """ 
         z_combined: The previous clean 4 latents and the next noisy 4 latents (B x 32  x 8 x 40 x 60)
         z_patches : 8 latents are split into 2 x 2 patches and stored here    (B x 32  x 8 x 20 x 30 x 2 x 2)
@@ -331,60 +322,59 @@ class DiTBlock(nn.Module):
                     Next, we transform each patch into a token 
                     with linear layer                                         (B x 128 x 600 x 512)
         """
+        B, num_latents, num_tokens, embedding_dim = z_tokens.shape                             #    B x 8   x 600 x 512
 
-        z_patches  = z_combined.unfold(-2, 2, 2).unfold(-1, 2, 2)                            #    B x 32  x 8   x 20 x 30 x 2 x 2
-        z_patches  = torch.flatten(z_patches, start_dim=5)                                   #    B x 32  x 8   x 20 x 30 x 4
-        z_patches  = z_patches.flatten(start_dim=3, end_dim=4)                               #    B x 32  x 8   x 600     x 4
-        z_patches  = z_patches.permute(0, 1, 4, 2, 3)                                        #    B x 32  x 4   x 8       x 600
-        B, num_channels, patch_dim, num_latents, num_patches  = z_patches.shape
+        time_emb   = self.timestep_embedding(t, dim = 128)                                     #    B x 128
+        time_out   = self.time_mlp(time_emb)                                                   #    B x 512
+        time_out   = time_out.reshape(B, 512, 1, 1)                                            #    B x 512 x 1   x 1
+        time_out   = time_out.permute(0, 2, 3, 1)                                              #    B x 1   x 1   x 512
+        z_tokens   = z_tokens + time_out                                                       #    B x 8   x 600 x 512
 
-        z_patches  = z_patches.reshape(B, num_channels * patch_dim, num_latents, num_patches)#    B x 128 x 8   x 600
-        z_patches  = z_patches.permute(0, 2, 3, 1)                                           #    B x 8   x 600 x 128
-        z_tokens   = self.linear1(z_patches)                                                 #    B x 8   x 600 x 512
-
-        time_emb   = self.timestep_embedding(t, dim = 128)                                   #    B x 128
-        time_out   = self.time_mlp(time_emb)                                                 #    B x 512
-        time_out   = time_out.reshape(B, 512, 1, 1)                                          #    B x 512 x 1   x 1
-        time_out   = time_out.permute(0, 2, 3, 1)                                            #    B x 1   x 1   x 512
-        z_tokens   += time_out                                                               #    B x 8   x 600 x 512
-
-        B, num_latents, num_tokens, embedding_dim = z_tokens.shape
-
-        z_norm_spatial = self.norm_spatial(z_tokens)                                         #    B x 8   x 600 x 512
-        z_spatial = z_norm_spatial.reshape(num_latents * B, num_tokens, embedding_dim)       #   8B x       600 x 512
-        out_spatial, _ = self.spatial_attn(z_spatial, z_spatial, z_spatial,                  #   8B x       600 x 512
+        z_norm_spatial = self.norm_spatial(z_tokens)                                           #    B x 8   x 600 x 512
+        z_spatial      = z_norm_spatial.reshape(num_latents * B, num_tokens, embedding_dim)    #   8B x       600 x 512
+        out_spatial, _ = self.spatial_attn(z_spatial, z_spatial, z_spatial,                    #   8B x       600 x 512
                                            need_weights = False)                            
-        out_spatial    = self.mlp(out_spatial)                                               #   8B x       600 x 512
-        out_spatial = out_spatial.reshape(z_tokens.shape)                                    #    B x 8   x 600 x 512
-        z_tokens += out_spatial                                                              #    B x 8   x 600 x 512
+        out_spatial    = out_spatial.reshape(z_tokens.shape)                                   #    B x 8   x 600 x 512
+        z_tokens       = z_tokens + out_spatial                                                #    B x 8   x 600 x 512
 
-        z_norm_temporal = self.norm_temporal(z_tokens)                                       #    B x 8   x 600 x 512
-        z_norm_temporal = z_norm_temporal.permute(0, 2, 1, 3)                                #    B x 600 x 8   x 512
-        z_temporal = z_norm_temporal.reshape(num_tokens * B, num_latents, embedding_dim)     # 600B x 8   x       512
-        out_temporal, _ = self.temporal_attn(z_temporal, z_temporal, z_temporal,             # 600B x 8   x       512
-                                             need_weights = False)                       
-        out_temporal = out_temporal.reshape(z_norm_temporal.shape)                           #    B x 600 x 8   x 512
-        out_temporal = out_temporal.permute(0, 2, 1, 3)                                      #    B x 8   x 600 x 512
-        z_tokens += out_temporal                                                             #    B x 8   x 600 x 512
+        z_norm_temporal = self.norm_temporal(z_tokens)                                         #    B x 8   x 600 x 512
+        z_norm_temporal = z_norm_temporal.permute(0, 2, 1, 3)                                  #    B x 600 x 8   x 512
+        z_temporal      = z_norm_temporal.reshape(num_tokens * B, num_latents, embedding_dim)  # 600B       x 8   x 512
+        out_temporal, _ = self.temporal_attn(z_temporal, z_temporal, z_temporal,               # 600B       x 8   x 512
+                                             need_weights = False)
+        out_temporal    = out_temporal.reshape(z_norm_temporal.shape)                          #    B x 600 x 8   x 512
+        out_temporal    = out_temporal.permute(0, 2, 1, 3)                                     #    B x 8   x 600 x 512
+        z_tokens        = z_tokens + out_temporal                                              #    B x 8   x 600 x 512
 
-        z_final = self.linear2(z_tokens)                                                     #    B x 8   x 600 x 128
-        z_final = z_final.permute(0, 3, 1, 2)                                                #    B x 128 x 8   x 600
-        z_final = z_final.reshape(z_combined.shape)                                          #    B x 32  x 8   x 40  x 60
-        z_combined += z_final                                                                #    B x 32  x 8   x 40  x 60
-        return z_combined
+        out_mlp         = self.norm_mlp(z_tokens)                                              #    B x 8   x 600 x 512
+        out_mlp         = self.mlp(out_mlp)                                                    #    B x 8   x 600 x 512
+
+        z_tokens        = z_tokens + out_mlp
+
+        return z_tokens
 
 
 class DiT(nn.Module):
-    def __init__(self, L, device):
-        self.encoder                   = VAE3DEncoder(channels = (64, 128, 256), c_z = 32, use_attention = True)
-        self.decoder                   = VAE3DDecoder(channels = (64, 128, 256), c_z = 32, use_attention = True)        
+    def __init__(self, L, device, vae):
+        super().__init__()
+        self.vae3d                     = vae
         self.T                         = 1000
         self.betas                     = torch.linspace(1e-4, 0.02, self.T, device = device)
         self.alphas                    = 1.0 - self.betas
         self.alphas_bar                = torch.cumprod(self.alphas, dim = 0)
         self.sqrt_alphas_bar           = self.alphas_bar.sqrt()
         self.sqrt_one_minus_alphas_bar = (1.0 - self.alphas_bar).sqrt()
+
         self.dit                       = nn.ModuleList([DiTBlock() for _ in range(L)])
+
+        self.emb_patch                 = nn.Linear(128, 512)
+        self.emb_grid_spot             = nn.Parameter(torch.zeros(1, 1, 600, 512))
+        self.emb_latent                = nn.Parameter(torch.zeros(1, 8, 1,   512))
+
+        self.linear                    = nn.Linear(512, 128)
+
+        nn.init.trunc_normal_(self.emb_grid_spot, std=0.02)
+        nn.init.trunc_normal_(self.emb_latent,    std=0.02)
 
 
     def diffusion_forward(self, z_0: torch.Tensor, t: torch.Tensor): 
@@ -397,6 +387,24 @@ class DiT(nn.Module):
         s = self.sqrt_one_minus_alphas_bar[t].view(-1, 1, 1, 1, 1)
         z_t = a * z_0 + s * noise
         return z_t, noise
+
+    def denoise(self, z_t: torch.Tensor, total_pred_noise: torch.Tensor, t: torch.Tensor, i: int): 
+        """ 
+        noise:  B x 32  x 4   x 40  x 60
+        z_t  :  B x 32  x 4   x 40  x 60
+        t    :  B
+        """
+        
+        alpha_t = self.alphas[t].view(-1, 1, 1, 1, 1)                                   # B x 1   x 1   x 1   x 1
+        b_t = self.betas[t].view(-1, 1, 1, 1, 1)                                        # B x 1   x 1   x 1   x 1
+        sqrt_1_minus_a_t = self.sqrt_one_minus_alphas_bar[t].view(-1, 1, 1, 1, 1)       # B x 1   x 1   x 1   x 1
+        step_noise_ratio = b_t / sqrt_1_minus_a_t                                       # B x 1   x 1   x 1   x 1
+        step_unshrink_ratio = 1 / (alpha_t.sqrt())                                      # B x 1   x 1   x 1   x 1
+        z_t_prev = step_unshrink_ratio * (z_t - step_noise_ratio * total_pred_noise)    # B x 32  x 4   x 40  x 60
+        if i > 0:
+            fresh_noise = torch.randn_like(z_t)
+            z_t_prev    = z_t_prev + b_t.sqrt() * fresh_noise                           # B x 32  x 4   x 40  x 60
+        return z_t_prev                                                                 # B x 32  x 4   x 40  x 60
 
             
     def forward(self, x_clean_past, x_clean_future): 
@@ -426,20 +434,128 @@ class DiT(nn.Module):
         past_groups = timesteps // 4
 
         with torch.no_grad():
-            x_clean_past   = x_clean_past.reshape(B, num_channels, past_groups, 4, H, W)
-            x_clean_past   = x_clean_past.permute(0, 2, 1, 3, 4, 5)
-            x_clean_past   = x_clean_past.reshape(B * past_groups, num_channels, 4, H, W)
+                                                                                              #    B x 3  x 16   x 160 x 240 
+            x_clean_past   = x_clean_past.reshape(B, num_channels, past_groups, 4, H, W)      #    B x 3  x 4x4  x 160 x 240
+            x_clean_future = x_clean_future.reshape(B, num_channels, past_groups, 4, H, W)    #    B x 3  x 4x4  x 160 x 240
 
-            x_clean_future = x_clean_future.reshape(B, num_channels, past_groups, 4, H, W)
-            x_clean_future = x_clean_future.permute(0, 2, 1, 3, 4, 5)            
-            x_clean_future = x_clean_future.reshape(B * past_groups, num_channels, 4, H, W)
+            x_clean_past   = x_clean_past.permute(0, 2, 1, 3, 4, 5)                           #  Bx4 x 3   x 4   x 160 x 240
+            x_clean_future = x_clean_future.permute(0, 2, 1, 3, 4, 5)                         #  Bx4 x 3   x 4   x 160 x 240
 
-            z_clean_past   = self.encoder(x_clean_past)
-            z_clean_future = self.encoder(x_clean_future)
+            x_clean_past   = x_clean_past.reshape(B * past_groups, num_channels, 4, H, W)     #   4B x 3   x 4   x 160 x 240    
+            x_clean_future = x_clean_future.reshape(B * past_groups, num_channels, 4, H, W)   #   4B x 3   x 4   x 160 x 240
+
+            z_clean_past, _, _   = self.vae3d.encode(x_clean_past)                            #   4B x 32  x 1   x 40  x 60
+            z_clean_future, _, _ = self.vae3d.encode(x_clean_future)                          #   4B x 32  x 1   x 40  x 60
+
+            z_clean_past   = z_clean_past.squeeze(2)                                          #   4B x 32        x 40  x 60
+            z_clean_future = z_clean_future.squeeze(2)                                        #   4B x 32        x 40  x 60
+
+            zCh, zH, zW    = (z_clean_future.shape[-3], 
+                              z_clean_future.shape[-2], 
+                              z_clean_future.shape[-1])
+
+            z_clean_past   = z_clean_past.reshape(B, past_groups, zCh, zH, zW)                #  Bx4 x 32        x 40  x 60
+            z_clean_future = z_clean_future.reshape(B, past_groups, zCh, zH, zW)              #  Bx4 x 32        x 40  x 60
+
+            z_clean_past   = z_clean_past.permute(0, 2, 1, 3, 4)                              #    B x 32  x 4   x 40  x 60
+            z_clean_future = z_clean_future.permute(0, 2, 1, 3, 4)                            #    B x 32  x 4   x 40  x 60
+
+            z_norm_past    = (z_clean_past - self.latent_mean) / self.latent_std              #    B x 32  x 4   x 40  x 60
+            z_norm_future  = (z_clean_future - self.latent_mean) / self.latent_std            #    B x 32  x 4   x 40  x 60
+
+        t = torch.randint(0, self.T, (B,), device=x_clean_past.device)                        #    B 
+        z_noisy_future, gt_noise = self.diffusion_forward(z_norm_future, t)                   #    B x 32  x 4   x 40  x 60
+        z_combined = torch.cat((z_norm_past, z_noisy_future), dim = 2)                        #    B x 32  x 8   x 40  x 60 
+        z_patches  = z_combined.unfold(-2, 2, 2).unfold(-2, 2, 2)                             #    B x 32  x 8   x 20  x 30 x 2x2
+        z_patches  = torch.flatten(z_patches, start_dim=5)                                    #    B x 32  x 8   x 20  x 30 x 4
+        z_patches  = z_patches.flatten(start_dim=3, end_dim=4)                                #    B x 32  x 8   x 600      x 4
+        z_patches  = z_patches.permute(0, 1, 4, 2, 3)                                         #    B x 32  x 4   x 8        x 600
         
-        t = torch.randint(0, self.T, (B,), device=self.device)
-        z_noisy_future, gt_noise = self.diffusion_forward(z_clean_future, t)
-        z_combined = torch.cat((z_clean_past, z_noisy_future), dim = 2)
-        dit_out = self.dit(z_combined, t)
-        out_past, pred_noise = torch.chunk(dit_out, chunks = 2, dim = 2)
-        return pred_noise, gt_noise
+        B, num_channels, patch_dim, num_latents, num_patches  = z_patches.shape
+
+        z_patches  = z_patches.reshape(B, num_channels * patch_dim, num_latents, num_patches) #    B x 128       x 8        x 600
+        z_patches  = z_patches.permute(0, 2, 3, 1)                                            #    B x 8         x 600      x 128
+
+        z_tokens   = self.emb_patch(z_patches)                                                #    B x 8         x 600      x 512
+        z_tokens   = z_tokens + self.emb_grid_spot + self.emb_latent                          #    B x 8         x 600      x 512
+
+        z_final    = z_tokens                                                                 #    B x 8         x 600      x 512    
+        for block in self.dit:
+            z_final = block(z_final, t)                                                       #    B x 8         x 600      x 512
+
+        z_final    = self.linear(z_final)                                                     #    B x 8         x 600      x 128
+        z_final    = z_final.permute(0, 3, 1, 2)                                              #    B x 128       x 8        x 600
+        z_final    = z_final.reshape(B, num_channels, patch_dim, num_latents, num_patches)    #    B x 32  x 4   x 8        x 600
+        z_final    = z_final.reshape(B, num_channels, 
+                                     patch_dim // 2, patch_dim // 2, 
+                                     num_latents, 20, 30)                                     #    B x 32  x 2x2 x 8        x 20x30 
+        z_final = z_final.permute(0, 1, 4, 5, 2, 6, 3)                                        #    B x 32  x 8   x 20x2     x 30x2 
+        z_final = z_final.reshape(z_combined.shape)                                           #    B x 32 x 8    x 40       x 60
+
+        out_past, pred_noise = torch.chunk(z_final, chunks = 2, dim = 2)                      #    B x 32 x 4    x 40       x 60
+        return pred_noise, gt_noise                                                           #    B x 32 x 4    x 40       x 60
+    
+    @torch.no_grad()
+    def generate(self, x_clean_past):
+
+        B, num_channels, timesteps, H, W = x_clean_past.shape
+        img_channels = num_channels
+        past_groups = timesteps // 4
+
+        with torch.no_grad():
+                                                                                              #    B x 3  x 16   x 160 x 240 
+            x_clean_past   = x_clean_past.reshape(B, num_channels, past_groups, 4, H, W)      #    B x 3  x 4x4  x 160 x 240
+            x_clean_past   = x_clean_past.permute(0, 2, 1, 3, 4, 5)                           #  Bx4 x 3   x 4   x 160 x 240
+            x_clean_past   = x_clean_past.reshape(B * past_groups, num_channels, 4, H, W)     #   4B x 3   x 4   x 160 x 240    
+            z_clean_past, _, _   = self.vae3d.encode(x_clean_past)                            #   4B x 32  x 1   x 40  x 60
+            z_clean_past   = z_clean_past.squeeze(2)                                          #   4B x 32        x 40  x 60
+            zCh, zH, zW    = (z_clean_past.shape[-3], 
+                              z_clean_past.shape[-2], 
+                              z_clean_past.shape[-1])
+
+            z_clean_past   = z_clean_past.reshape(B, past_groups, zCh, zH, zW)                #  Bx4 x 32        x 40  x 60
+            z_clean_past   = z_clean_past.permute(0, 2, 1, 3, 4)                              #    B x 32  x 4   x 40  x 60
+            z_norm_past    = (z_clean_past - self.latent_mean) / self.latent_std              #    B x 32  x 4   x 40  x 60
+
+        z_noisy_future = torch.randn_like(z_norm_past)                                        #    B x 32  x 4   x 40  x 60
+
+        for i in range(self.T - 1, -1, -1): 
+            t = torch.full((B,), i, device=x_clean_past.device, dtype=torch.long)                 #    B
+            z_combined = torch.cat((z_norm_past, z_noisy_future), dim = 2)                        #    B x 32  x 8   x 40  x 60 
+            z_patches  = z_combined.unfold(-2, 2, 2).unfold(-2, 2, 2)                             #    B x 32  x 8   x 20  x 30 x 2x2
+            z_patches  = torch.flatten(z_patches, start_dim=5)                                    #    B x 32  x 8   x 20  x 30 x 4
+            z_patches  = z_patches.flatten(start_dim=3, end_dim=4)                                #    B x 32  x 8   x 600      x 4
+            z_patches  = z_patches.permute(0, 1, 4, 2, 3)                                         #    B x 32  x 4   x 8        x 600
+        
+            B, num_channels, patch_dim, num_latents, num_patches  = z_patches.shape
+
+            z_patches  = z_patches.reshape(B, num_channels * patch_dim, num_latents, num_patches) #    B x 128       x 8        x 600
+            z_patches  = z_patches.permute(0, 2, 3, 1)                                            #    B x 8         x 600      x 128
+
+            z_tokens   = self.emb_patch(z_patches)                                                #    B x 8         x 600      x 512
+            z_tokens   = z_tokens + self.emb_grid_spot + self.emb_latent                          #    B x 8         x 600      x 512
+
+            z_final    = z_tokens                                                                 #    B x 8         x 600      x 512    
+            for block in self.dit:
+                z_final = block(z_final, t)                                                       #    B x 8         x 600      x 512
+
+            z_final    = self.linear(z_final)                                                     #    B x 8         x 600      x 128
+            z_final    = z_final.permute(0, 3, 1, 2)                                              #    B x 128       x 8        x 600
+            z_final    = z_final.reshape(B, num_channels, patch_dim, num_latents, num_patches)    #    B x 32  x 4   x 8        x 600
+            z_final    = z_final.reshape(B, num_channels, 
+                                         patch_dim // 2, patch_dim // 2, 
+                                         num_latents, 20, 30)                                     #    B x 32  x 2x2 x 8        x 20x30 
+            z_final = z_final.permute(0, 1, 4, 5, 2, 6, 3)                                        #    B x 32  x 8   x 20x2     x 30x2 
+            z_final = z_final.reshape(z_combined.shape)                                           #    B x 32 x 8    x 40       x 60
+
+            out_past, pred_noise = torch.chunk(z_final, chunks = 2, dim = 2)                      #    B x 32 x 4    x 40       x 60
+            z_noisy_future = self.denoise(z_noisy_future, pred_noise, t, i)                       #    B x 32 x 4    x 40       x 60
+
+        z_noisy_future = z_noisy_future * self.latent_std + self.latent_mean                      #    B x 32 x 4    x 40       x 60
+        z_noisy_future = z_noisy_future.permute(0, 2, 1, 3, 4)                                    #    B x 4  x 32   x 40       x 60
+        z_noisy_future = z_noisy_future.reshape(B * past_groups, zCh, 1, zH, zW)                  #   4B x 32 x 1    x 40       x 60
+        future_frames  = self.vae3d.decode(z_noisy_future)                                        #   4B x 3  x 4    x 160      x 240
+        future_frames  = future_frames.reshape(B, past_groups, img_channels, 4, H, W)             #    B x 4  x 3    x 4        x 160 x 240
+        future_frames  = future_frames.permute(0, 2, 1, 3, 4, 5)                                  #    B x 3  x 4    x 4        x 160 x 240
+        future_frames  = future_frames.reshape(B, img_channels, past_groups * 4, H, W)            #    B x 3  x 16   x 160      x 240
+        return future_frames

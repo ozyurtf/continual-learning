@@ -1,6 +1,9 @@
 import os
 import torch
 import torch.nn.functional as F
+from models import VAE3D
+from torchcodec.decoders import VideoDecoder
+import torchvision.transforms.functional as TF
 
 dino_model = None
 
@@ -70,3 +73,54 @@ def load_checkpoint(path: str, model: torch.nn.Module,
     if optimizer is not None and "optimizer" in ckpt:
         optimizer.load_state_dict(ckpt["optimizer"])
     return ckpt.get("epoch", 0)
+
+
+def load_video(path: str, img_h: int, img_w: int) -> torch.Tensor:
+    """All frames of a video as (T, 3, img_h, img_w) float32 in [0, 1]."""
+    decoder = VideoDecoder(path, dimension_order="NCHW")
+    frames = decoder.get_frames_in_range(0, len(decoder)).data.float() / 255.0
+    return TF.resize(frames, [img_h, img_w], antialias=True)
+
+
+def load_vae(path: str, device: torch.device, c_z: int = 32, channels: tuple = (64, 128, 256), use_attention = True, seed: int = 0):
+    """
+    Returns (vae, epoch). path = "init" gives the untrained model (epoch 0):
+    freshly initialised weights, seeded so the result is reproducible.
+    """
+    if path == "init":
+        torch.manual_seed(seed)
+        vae = VAE3D(c_z=c_z).to(device)
+        epoch = 0
+        print(f"Initialised an untrained VAE3D (epoch 0, seed {seed})")
+    else:
+        vae = VAE3D(c_z=c_z, channels=channels, use_attention=use_attention).to(device)
+        ckpt = torch.load(path, map_location=device)
+        vae.load_state_dict(ckpt["model"])
+        epoch = ckpt.get("epoch", "?")
+        print(f"Loaded {path} (epoch {epoch})")
+    vae.eval()
+    return vae, epoch
+
+
+@torch.no_grad()
+def reconstruct(vae: VAE3D, frames: torch.Tensor, device: torch.device,
+                clips_per_batch: int = 4):
+    """
+    frames: (T, 3, H, W) with T a multiple of 4.
+    Returns:
+        recon: (T, 3, H, W)
+        mu:    (T // 4, c_z, 1, H / 4, W / 4)
+    """
+    T, C, H, W = frames.shape
+    clips = frames.reshape(T // 4, 4, C, H, W)
+    clips = clips.permute(0, 2, 1, 3, 4)
+
+    recons, mus = [], []
+    for i in range(0, clips.shape[0], clips_per_batch):
+        x = clips[i:i + clips_per_batch].to(device)
+        recon, mu, _ = vae(x)
+        recons.append(recon.float().cpu())
+        mus.append(mu.float().cpu())
+
+    recon = torch.cat(recons).permute(0, 2, 1, 3, 4).reshape(T, C, H, W)
+    return recon, torch.cat(mus)
