@@ -17,8 +17,13 @@ def get_args():
 
     p.add_argument("--data_root", default=".",
                    help="Root directory containing video_train/, video_validation/, etc.")
-    p.add_argument("--checkpoint_dir", default="checkpoints",
-                   help="Directory for saved checkpoints")
+    p.add_argument("--latent_root", default="latent_root",
+                   help="Root directory for the VAE latents and their stats "
+                        "(kept separate from --data_root so latents never land next to the videos)")
+    p.add_argument("--split", default="train", choices=["train", "val", "test"],
+                   help="Which split frame_to_latent.py encodes. Stats are computed only for 'train'.")
+    p.add_argument("--vae_checkpoint_dir", default="checkpoints",
+                   help="Directory where train_vae.py saves VAE checkpoints")
     p.add_argument("--video_folders", default=None,
                    help="Comma-separated subfolder names to restrict training "
                         "(e.g. 'video_00000-01000' for local testing). None = all folders.")
@@ -41,8 +46,9 @@ def get_args():
                    help="bf16 = mixed precision with autocast (CUDA only; weights and "
                         "optimizer stay fp32). fp32 = no autocast.")
 
-    p.add_argument("--checkpoint", default=None,
-                   help="Path to checkpoint to resume from")
+    p.add_argument("--vae_checkpoint", default=None,
+                   help="Path to a VAE checkpoint: train_vae.py resumes from it, "
+                        "frame_to_latent.py encodes with it (required there)")
     p.add_argument("--save_every", type=int, default=5,
                    help="Save checkpoint every N epochs")
 

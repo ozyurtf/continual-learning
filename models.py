@@ -355,9 +355,8 @@ class DiTBlock(nn.Module):
 
 
 class DiT(nn.Module):
-    def __init__(self, L, device, vae):
+    def __init__(self, L, device, latent_root):
         super().__init__()
-        self.vae3d                     = vae
         self.T                         = 1000
         self.betas                     = torch.linspace(1e-4, 0.02, self.T, device = device)
         self.alphas                    = 1.0 - self.betas
@@ -372,6 +371,9 @@ class DiT(nn.Module):
         self.emb_latent                = nn.Parameter(torch.zeros(1, 8, 1,   512))
 
         self.linear                    = nn.Linear(512, 128)
+
+        self.latent_mean               = torch.load(f"{latent_root}/video_train/stats/latent_mean.pt")
+        self.latent_std                = torch.load(f"{latent_root}/video_train/stats/latent_std.pt")
 
         nn.init.trunc_normal_(self.emb_grid_spot, std=0.02)
         nn.init.trunc_normal_(self.emb_latent,    std=0.02)
@@ -388,7 +390,7 @@ class DiT(nn.Module):
         z_t = a * z_0 + s * noise
         return z_t, noise
 
-    def denoise(self, z_t: torch.Tensor, total_pred_noise: torch.Tensor, t: torch.Tensor, i: int): 
+    def diffusion_backward(self, z_t: torch.Tensor, total_pred_noise: torch.Tensor, t: torch.Tensor, i: int): 
         """ 
         noise:  B x 32  x 4   x 40  x 60
         z_t  :  B x 32  x 4   x 40  x 60
@@ -407,7 +409,7 @@ class DiT(nn.Module):
         return z_t_prev                                                                 # B x 32  x 4   x 40  x 60
 
             
-    def forward(self, x_clean_past, x_clean_future): 
+    def pred_noise(self, z_clean_past, z_clean_future): 
         """
         x_clean_past: Previous 16 frames                               (B  x 3  x 16    x  160 x 240) -> 
                                                                        (B  x 3  x 4 x 4 x  160 x 240) -> (B  x 4  x 3 x 4 x 160 x 240) -> 
@@ -430,41 +432,11 @@ class DiT(nn.Module):
         pred_noise: Treat the second split as the pred noise           (4B x 32     x 4 x  40  x 60 )
         """
         
-        B, num_channels, timesteps, H, W = x_clean_past.shape
-        past_groups = timesteps // 4
+        z_norm_past    = (z_clean_past - self.latent_mean) / self.latent_std                  #    B x 32  x 4   x 40  x 60
+        z_norm_future  = (z_clean_future - self.latent_mean) / self.latent_std                #    B x 32  x 4   x 40  x 60
 
-        with torch.no_grad():
-                                                                                              #    B x 3  x 16   x 160 x 240 
-            x_clean_past   = x_clean_past.reshape(B, num_channels, past_groups, 4, H, W)      #    B x 3  x 4x4  x 160 x 240
-            x_clean_future = x_clean_future.reshape(B, num_channels, past_groups, 4, H, W)    #    B x 3  x 4x4  x 160 x 240
-
-            x_clean_past   = x_clean_past.permute(0, 2, 1, 3, 4, 5)                           #  Bx4 x 3   x 4   x 160 x 240
-            x_clean_future = x_clean_future.permute(0, 2, 1, 3, 4, 5)                         #  Bx4 x 3   x 4   x 160 x 240
-
-            x_clean_past   = x_clean_past.reshape(B * past_groups, num_channels, 4, H, W)     #   4B x 3   x 4   x 160 x 240    
-            x_clean_future = x_clean_future.reshape(B * past_groups, num_channels, 4, H, W)   #   4B x 3   x 4   x 160 x 240
-
-            z_clean_past, _, _   = self.vae3d.encode(x_clean_past)                            #   4B x 32  x 1   x 40  x 60
-            z_clean_future, _, _ = self.vae3d.encode(x_clean_future)                          #   4B x 32  x 1   x 40  x 60
-
-            z_clean_past   = z_clean_past.squeeze(2)                                          #   4B x 32        x 40  x 60
-            z_clean_future = z_clean_future.squeeze(2)                                        #   4B x 32        x 40  x 60
-
-            zCh, zH, zW    = (z_clean_future.shape[-3], 
-                              z_clean_future.shape[-2], 
-                              z_clean_future.shape[-1])
-
-            z_clean_past   = z_clean_past.reshape(B, past_groups, zCh, zH, zW)                #  Bx4 x 32        x 40  x 60
-            z_clean_future = z_clean_future.reshape(B, past_groups, zCh, zH, zW)              #  Bx4 x 32        x 40  x 60
-
-            z_clean_past   = z_clean_past.permute(0, 2, 1, 3, 4)                              #    B x 32  x 4   x 40  x 60
-            z_clean_future = z_clean_future.permute(0, 2, 1, 3, 4)                            #    B x 32  x 4   x 40  x 60
-
-            z_norm_past    = (z_clean_past - self.latent_mean) / self.latent_std              #    B x 32  x 4   x 40  x 60
-            z_norm_future  = (z_clean_future - self.latent_mean) / self.latent_std            #    B x 32  x 4   x 40  x 60
-
-        t = torch.randint(0, self.T, (B,), device=x_clean_past.device)                        #    B 
-        z_noisy_future, gt_noise = self.diffusion_forward(z_norm_future, t)                   #    B x 32  x 4   x 40  x 60
+        t = torch.randint(0, self.T, (B,), device=z_clean_past.device)                        #    B 
+        z_noisy_future, noise_gt = self.diffusion_forward(z_norm_future, t)                   #    B x 32  x 4   x 40  x 60
         z_combined = torch.cat((z_norm_past, z_noisy_future), dim = 2)                        #    B x 32  x 8   x 40  x 60 
         z_patches  = z_combined.unfold(-2, 2, 2).unfold(-2, 2, 2)                             #    B x 32  x 8   x 20  x 30 x 2x2
         z_patches  = torch.flatten(z_patches, start_dim=5)                                    #    B x 32  x 8   x 20  x 30 x 4
@@ -488,12 +460,12 @@ class DiT(nn.Module):
         z_final    = z_final.reshape(B, num_channels, patch_dim, num_latents, num_patches)    #    B x 32  x 4   x 8        x 600
         z_final    = z_final.reshape(B, num_channels, 
                                      patch_dim // 2, patch_dim // 2, 
-                                     num_latents, 20, 30)                                     #    B x 32  x 2x2 x 8        x 20x30 
+                                     num_latents, 20, 30)                                     #    B x 32  x 2x2 x 8        x 20x30
         z_final = z_final.permute(0, 1, 4, 5, 2, 6, 3)                                        #    B x 32  x 8   x 20x2     x 30x2 
-        z_final = z_final.reshape(z_combined.shape)                                           #    B x 32 x 8    x 40       x 60
+        z_final = z_final.reshape(z_combined.shape)                                           #    B x 32  x 8   x 40       x 60
 
-        out_past, pred_noise = torch.chunk(z_final, chunks = 2, dim = 2)                      #    B x 32 x 4    x 40       x 60
-        return pred_noise, gt_noise                                                           #    B x 32 x 4    x 40       x 60
+        out_past, noise_pred = torch.chunk(z_final, chunks = 2, dim = 2)                      #    B x 32 x 4    x 40       x 60
+        return noise_pred, noise_gt                                                           #    B x 32 x 4    x 40       x 60
     
     @torch.no_grad()
     def generate(self, x_clean_past):
@@ -517,7 +489,7 @@ class DiT(nn.Module):
             z_clean_past   = z_clean_past.permute(0, 2, 1, 3, 4)                              #    B x 32  x 4   x 40  x 60
             z_norm_past    = (z_clean_past - self.latent_mean) / self.latent_std              #    B x 32  x 4   x 40  x 60
 
-        z_noisy_future = torch.randn_like(z_norm_past)                                        #    B x 32  x 4   x 40  x 60
+        z_noisy_future = torch.randn_like(z_norm_past)                                          #    B x 32  x 4   x 40  x 60
 
         for i in range(self.T - 1, -1, -1): 
             t = torch.full((B,), i, device=x_clean_past.device, dtype=torch.long)                 #    B
@@ -549,7 +521,7 @@ class DiT(nn.Module):
             z_final = z_final.reshape(z_combined.shape)                                           #    B x 32 x 8    x 40       x 60
 
             out_past, pred_noise = torch.chunk(z_final, chunks = 2, dim = 2)                      #    B x 32 x 4    x 40       x 60
-            z_noisy_future = self.denoise(z_noisy_future, pred_noise, t, i)                       #    B x 32 x 4    x 40       x 60
+            z_noisy_future = self.diffusion_backward(z_noisy_future, pred_noise, t, i)            #    B x 32 x 4    x 40       x 60
 
         z_noisy_future = z_noisy_future * self.latent_std + self.latent_mean                      #    B x 32 x 4    x 40       x 60
         z_noisy_future = z_noisy_future.permute(0, 2, 1, 3, 4)                                    #    B x 4  x 32   x 40       x 60

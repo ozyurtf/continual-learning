@@ -15,7 +15,7 @@ SPLIT_DIRS = {
 
 
 def find_mp4s(data_root: str, split: str,
-               video_folders=None, max_videos: int = None) -> list[str]:
+              video_folders=None, max_videos: int = None) -> list[str]:
     """Return sorted list of MP4 paths for the given split, optionally capped."""
     base = os.path.join(data_root, SPLIT_DIRS[split])
     if video_folders is not None:
@@ -95,6 +95,9 @@ class VideoDataset(Dataset):
                  video_folders=None, max_videos: int = None,
                  random_start: bool = True):
         super().__init__()
+        self.data_root = data_root
+        self.split = split
+
         self.seq_len = seq_len
         self.img_h = img_h
         self.img_w = img_w
@@ -110,5 +113,14 @@ class VideoDataset(Dataset):
     def __len__(self) -> int:
         return len(self.mp4_paths)
 
-    def __getitem__(self, idx: int) -> torch.Tensor:
-        return load_clip(self.mp4_paths[idx], self.seq_len, self.img_h, self.img_w, random_start=self.random_start)
+    def __getitem__(self, idx: int) -> tuple[str, str, torch.Tensor]:
+        clip = load_clip(self.mp4_paths[idx], 
+                         self.seq_len, 
+                         self.img_h, 
+                         self.img_w, 
+                         random_start=self.random_start)
+        
+        path = self.mp4_paths[idx]
+        video_subfolder = os.path.basename(os.path.dirname(path))      
+        video_name      = os.path.splitext(os.path.basename(path))[0]
+        return video_subfolder, video_name, clip
