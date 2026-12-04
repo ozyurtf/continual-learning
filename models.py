@@ -475,21 +475,21 @@ class DiT(nn.Module):
         past_groups = timesteps // 4
 
         with torch.no_grad():
-                                                                                              #    B x 3  x 16   x 160 x 240 
-            x_clean_past   = x_clean_past.reshape(B, num_channels, past_groups, 4, H, W)      #    B x 3  x 4x4  x 160 x 240
-            x_clean_past   = x_clean_past.permute(0, 2, 1, 3, 4, 5)                           #  Bx4 x 3   x 4   x 160 x 240
-            x_clean_past   = x_clean_past.reshape(B * past_groups, num_channels, 4, H, W)     #   4B x 3   x 4   x 160 x 240    
-            z_clean_past, _, _   = self.vae3d.encode(x_clean_past)                            #   4B x 32  x 1   x 40  x 60
-            z_clean_past   = z_clean_past.squeeze(2)                                          #   4B x 32        x 40  x 60
+                                                                                                  #    B x 3  x 16   x 160 x 240 
+            x_clean_past   = x_clean_past.reshape(B, num_channels, past_groups, 4, H, W)          #    B x 3  x 4x4  x 160 x 240
+            x_clean_past   = x_clean_past.permute(0, 2, 1, 3, 4, 5)                               #  Bx4 x 3   x 4   x 160 x 240
+            x_clean_past   = x_clean_past.reshape(B * past_groups, num_channels, 4, H, W)         #   4B x 3   x 4   x 160 x 240    
+            z_clean_past, _, _   = self.vae3d.encode(x_clean_past)                                #   4B x 32  x 1   x 40  x 60
+            z_clean_past   = z_clean_past.squeeze(2)                                              #   4B x 32        x 40  x 60
             zCh, zH, zW    = (z_clean_past.shape[-3], 
                               z_clean_past.shape[-2], 
                               z_clean_past.shape[-1])
 
-            z_clean_past   = z_clean_past.reshape(B, past_groups, zCh, zH, zW)                #  Bx4 x 32        x 40  x 60
-            z_clean_past   = z_clean_past.permute(0, 2, 1, 3, 4)                              #    B x 32  x 4   x 40  x 60
-            z_norm_past    = (z_clean_past - self.latent_mean) / self.latent_std              #    B x 32  x 4   x 40  x 60
+            z_clean_past   = z_clean_past.reshape(B, past_groups, zCh, zH, zW)                    #  Bx4 x 32        x 40  x 60
+            z_clean_past   = z_clean_past.permute(0, 2, 1, 3, 4)                                  #    B x 32  x 4   x 40  x 60
+            z_norm_past    = (z_clean_past - self.latent_mean) / self.latent_std                  #    B x 32  x 4   x 40  x 60
 
-        z_noisy_future = torch.randn_like(z_norm_past)                                          #    B x 32  x 4   x 40  x 60
+        z_noisy_future = torch.randn_like(z_norm_past)                                            #    B x 32  x 4   x 40  x 60
 
         for i in range(self.T - 1, -1, -1): 
             t = torch.full((B,), i, device=x_clean_past.device, dtype=torch.long)                 #    B
