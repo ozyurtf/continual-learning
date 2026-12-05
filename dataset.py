@@ -178,7 +178,6 @@ class LatentDataset(Dataset):
         return len(self.latent_paths)
 
     def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor]:
-
         latent_path = self.latent_paths[idx]
         i           = self.num_past_latents
         j           = self.num_future_latents

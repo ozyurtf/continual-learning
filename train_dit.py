@@ -97,7 +97,6 @@ def train_dit(args, device):
             z_clean_future = z_clean_future.to(device)
 
             with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
-                
                 noise_pred, noise_gt  = dit(z_clean_past, z_clean_future)
                 loss = mse(noise_pred, noise_gt)
 
