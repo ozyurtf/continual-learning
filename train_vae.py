@@ -67,7 +67,7 @@ def train_vae(args, device):
     )
 
     vae = VAE3D(c_z=args.c_z).to(device)
-    optimizer = torch.optim.Adam(vae.parameters(), lr=args.lr)
+    optimizer = torch.optim.Adam(vae.parameters(), lr=args.vae_lr)
 
     start_epoch = 0
     if args.vae_checkpoint is not None:
@@ -81,7 +81,7 @@ def train_vae(args, device):
     if is_main():
         os.makedirs(args.vae_checkpoint_dir, exist_ok=True)
 
-    for epoch in range(start_epoch + 1, args.epochs + 1):
+    for epoch in range(start_epoch + 1, args.vae_epochs + 1):
         if sampler is not None:
             sampler.set_epoch(epoch)
 
@@ -92,7 +92,7 @@ def train_vae(args, device):
         total_perc = 0.0
         n_batches = 0
 
-        for _, _, frames in tqdm(loader, desc=f"Epoch {epoch}/{args.epochs}", leave=False, disable=not is_main()):
+        for _, _, frames in tqdm(loader, desc=f"Epoch {epoch}/{args.vae_epochs}", leave=False, disable=not is_main()):
             frames = frames.permute(0, 2, 1, 3, 4).to(device)
 
             # Convs and matmuls run in bf16; weights, optimizer state, norms,
@@ -133,7 +133,7 @@ def train_vae(args, device):
             print(f"[VAE] epoch {epoch:4d}  loss={total_loss / n:.4f}  "
                   f"recon={total_recon / n:.4f}  kl={total_kl / n:.4f}  perc={total_perc / n:.4f}")
 
-            if epoch % args.save_every == 0 or epoch == args.epochs:
+            if epoch % args.save_every == 0 or epoch == args.vae_epochs:
                 path = os.path.join(args.vae_checkpoint_dir, f"vae_epoch{epoch:04d}.pt")
                 save_checkpoint({"model":     unwrap(vae).state_dict(),
                                  "optimizer": optimizer.state_dict(),

@@ -1,5 +1,135 @@
-# dit = DiT(...)
-# dit.vae3d.eval()     # vae3d.training = False   +
+import os
+import torch
+import torch.nn.functional as F
+import torch.distributed as dist
+from torch.nn.parallel import DistributedDataParallel as DDP
+from torch.utils.data import DataLoader
+from torch.utils.data.distributed import DistributedSampler
+from tqdm import tqdm
+from config import get_args
+from models import DiT
+from dataset import LatentDataset
+from utils import save_checkpoint, load_checkpoint
 
-# dit.train()          # sets the flag on dit and every submodule, vae3d included
-#                      # vae3d.training = True    - back to sampling
+mse = torch.nn.MSELoss()
+
+def is_ddp() -> bool:
+    return dist.is_available() and dist.is_initialized() and dist.get_world_size() > 1
+
+
+def is_main() -> bool:
+    return (dist.get_rank() if is_ddp() else 0) == 0
+
+
+def init_ddp():
+    """Initialize the process group if running under torchrun; return its device or None."""
+    if int(os.environ.get("RANK", -1)) == -1:
+        return None
+    local_rank = int(os.environ["LOCAL_RANK"])
+    dist.init_process_group(backend="nccl")
+    torch.cuda.set_device(local_rank)
+    return torch.device(f"cuda:{local_rank}")
+
+
+def unwrap(model):
+    """Return the underlying module when wrapped in DDP."""
+    return model.module if isinstance(model, DDP) else model
+
+
+def train_dit(args, device):
+    use_bf16 = args.precision == "bf16" and device.type == "cuda"
+
+    if is_main():
+        print(f"[DiT] device={device} "
+              f"precision={'bf16' if use_bf16 else 'fp32'}  "
+              f"world_size={dist.get_world_size() if is_ddp() else 1}")
+
+    dataset = LatentDataset(
+        latent_root=args.latent_root,
+        split="train",
+        num_past_latents=args.num_past_latents,
+        num_future_latents=args.num_future_latents,
+        video_folders=args.video_folders,
+        max_videos=args.max_videos,
+    )
+
+    sampler = DistributedSampler(dataset, shuffle=True) if is_ddp() else None
+
+    loader = DataLoader(
+        dataset,
+        batch_size=args.batch_size,
+        shuffle=(sampler is None),
+        sampler=sampler,
+        num_workers=args.num_workers,
+        pin_memory=(device.type == "cuda"),
+    )
+
+    dit = DiT(L=8, 
+              device=device, 
+              latent_root=args.latent_root, 
+              num_past_latents=args.num_past_latents, 
+              num_future_latents=args.num_future_latents).to(device)
+    
+    optimizer = torch.optim.Adam(dit.parameters(), lr=args.dit_lr)
+
+    start_epoch = 0
+    if args.dit_checkpoint is not None:
+        start_epoch = load_checkpoint(args.dit_checkpoint, dit, optimizer, device)
+        if is_main():
+            print(f"  Resumed from epoch {start_epoch}")
+
+    if is_ddp():
+        dit = DDP(dit, device_ids=[device.index])
+
+    if is_main():
+        os.makedirs(args.dit_checkpoint_dir, exist_ok=True)
+
+    for epoch in range(start_epoch + 1, args.dit_epochs + 1):
+        if sampler is not None:
+            sampler.set_epoch(epoch)
+
+        dit.train()
+        total_loss = 0.0 
+        n_batches = 0
+        
+        for z_clean_past, z_clean_future in tqdm(loader, desc=f"Epoch {epoch}/{args.dit_epochs}", leave=False, disable=not is_main()):
+            z_clean_past = z_clean_past.to(device)
+            z_clean_future = z_clean_future.to(device)
+
+            with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
+                
+                noise_pred, noise_gt  = dit(z_clean_past, z_clean_future)
+                loss = mse(noise_pred, noise_gt)
+
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+
+            total_loss  += loss.item()
+            n_batches   += 1
+
+        if is_main():
+            n = max(n_batches, 1)
+            print(f"[DiT] epoch {epoch:4d}  loss={total_loss / n:.4f}  ")
+
+            if epoch % args.save_every == 0 or epoch == args.dit_epochs:
+                path = os.path.join(args.dit_checkpoint_dir, f"dit_epoch{epoch:04d}.pt")
+                save_checkpoint({"model":     unwrap(dit).state_dict(),
+                                 "optimizer": optimizer.state_dict(),
+                                 "epoch":     epoch}, path)
+                print(f"  Saved {path}")
+
+
+def main():
+    args = get_args()
+    ddp_device = init_ddp()
+    device = ddp_device if ddp_device is not None else args.device
+
+    train_dit(args, device)
+
+    if is_ddp():
+        dist.destroy_process_group()
+
+
+if __name__ == "__main__":
+    main()

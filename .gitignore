@@ -30,3 +30,5 @@ logs
 generate.py
 make_dit_figures.py
 example.py
+vae_checkpoints
+dit_checkpoints
