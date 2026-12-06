@@ -74,7 +74,7 @@ def train_dit(args, device):
     
     optimizer = torch.optim.Adam(dit.parameters(), lr=args.dit_lr)
 
-    total_steps = args.dit_epochs * len(loader)
+    total_steps = (args.dit_epochs * len(loader)) // args.dit_accumulation_steps
     warmup_steps = int(0.05 * total_steps)
 
     def lr_lambda(step):
@@ -107,8 +107,10 @@ def train_dit(args, device):
         dit.train()
         total_loss = 0.0 
         n_batches = 0
+        step = 0
         grad_norms = []
-        
+
+        optimizer.zero_grad()
         for z_clean_past, z_clean_future in tqdm(loader, desc=f"Epoch {epoch}/{args.dit_epochs}", leave=False, disable=not is_main()):
             z_clean_past = z_clean_past.to(device)
             z_clean_future = z_clean_future.to(device)
@@ -117,15 +119,18 @@ def train_dit(args, device):
                 noise_pred, noise_gt  = dit(z_clean_past, z_clean_future)
                 loss = mse(noise_pred, noise_gt)
 
-            optimizer.zero_grad()
-            loss.backward()
-            grad_norm = torch.nn.utils.clip_grad_norm_(dit.parameters(), max_norm=1.0)
-            optimizer.step()
-            scheduler.step()    
+            (loss / args.dit_accumulation_steps).backward()
 
-            grad_norms.append(grad_norm.detach())
+            if (step + 1) % args.dit_accumulation_steps == 0:
+                grad_norm = torch.nn.utils.clip_grad_norm_(dit.parameters(), max_norm=1.0)
+                optimizer.step()
+                optimizer.zero_grad()
+                scheduler.step()
+                grad_norms.append(grad_norm.detach())
+
             total_loss  += loss.item()
             n_batches   += 1
+            step        += 1
 
         if is_main():
             n = max(n_batches, 1)
