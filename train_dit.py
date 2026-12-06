@@ -1,4 +1,5 @@
 import os
+import copy
 import torch
 import torch.nn.functional as F
 import torch.distributed as dist
@@ -36,6 +37,15 @@ def init_ddp():
 def unwrap(model):
     """Return the underlying module when wrapped in DDP."""
     return model.module if isinstance(model, DDP) else model
+
+
+@torch.no_grad()
+def update_ema(ema, model, decay):
+    """ema = decay * ema + (1 - decay) * model, parameter by parameter."""
+    for e, p in zip(ema.parameters(), model.parameters()):
+        e.lerp_(p, 1 - decay)
+    for e, b in zip(ema.buffers(), model.buffers()):
+        e.copy_(b)
 
 
 def train_dit(args, device):
@@ -86,9 +96,13 @@ def train_dit(args, device):
 
     scheduler = LambdaLR(optimizer, lr_lambda)
 
+    ema = copy.deepcopy(dit).eval()
+    for p in ema.parameters():
+        p.requires_grad_(False)
+
     start_epoch = 0
     if args.dit_checkpoint is not None:
-        start_epoch = load_checkpoint(args.dit_checkpoint, dit, optimizer, device)
+        start_epoch = load_checkpoint(args.dit_checkpoint, dit, optimizer, device, ema=ema)
         for g in optimizer.param_groups:
             g["lr"] = args.dit_lr
         if is_main():
@@ -126,6 +140,7 @@ def train_dit(args, device):
                 optimizer.step()
                 optimizer.zero_grad()
                 scheduler.step()
+                update_ema(ema, unwrap(dit), args.dit_ema_decay)
                 grad_norms.append(grad_norm.detach())
 
             total_loss  += loss.item()
@@ -143,6 +158,7 @@ def train_dit(args, device):
             if epoch % args.save_every == 0 or epoch == args.dit_epochs:
                 path = os.path.join(args.dit_checkpoint_dir, f"dit_epoch{epoch:04d}.pt")
                 save_checkpoint({"model":     unwrap(dit).state_dict(),
+                                 "ema":       ema.state_dict(),
                                  "optimizer": optimizer.state_dict(),
                                  "epoch":     epoch}, path)
                 print(f"  Saved {path}")
