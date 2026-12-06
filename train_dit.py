@@ -1,5 +1,4 @@
 import os
-import copy
 import torch
 import torch.nn.functional as F
 import torch.distributed as dist
@@ -13,6 +12,7 @@ from dataset import LatentDataset
 from utils import save_checkpoint, load_checkpoint
 from torch.optim.lr_scheduler import LambdaLR
 import math
+import copy
 
 mse = torch.nn.MSELoss()
 
@@ -39,15 +39,16 @@ def unwrap(model):
     return model.module if isinstance(model, DDP) else model
 
 
-@torch.no_grad()
-def update_ema(ema, model, decay):
+def update_ema_dit(args, ema_model, model):
     """ema = decay * ema + (1 - decay) * model, parameter by parameter."""
-    for e, p in zip(ema.parameters(), model.parameters()):
-        e.lerp_(p, 1 - decay)
-    for e, b in zip(ema.buffers(), model.buffers()):
-        e.copy_(b)
+    ema_params = list(ema_model.parameters())
+    params = list(model.parameters())
 
+    with torch.no_grad():
+        for i in range(len(params)):
+            ema_params[i].mul_(args.beta).add_(params[i], alpha=1 - args.beta)
 
+    
 def train_dit(args, device):
     use_bf16 = args.precision == "bf16" and device.type == "cuda"
 
@@ -81,7 +82,7 @@ def train_dit(args, device):
               latent_root=args.latent_root, 
               num_past_latents=args.num_past_latents, 
               num_future_latents=args.num_future_latents).to(device)
-    
+
     optimizer = torch.optim.Adam(dit.parameters(), lr=args.dit_lr)
 
     total_steps = (args.dit_epochs * len(loader)) // args.dit_accumulation_steps
@@ -95,18 +96,25 @@ def train_dit(args, device):
         return 0.5 * (1 + math.cos(math.pi * progress))
 
     scheduler = LambdaLR(optimizer, lr_lambda)
-
-    ema = copy.deepcopy(dit).eval()
-    for p in ema.parameters():
-        p.requires_grad_(False)
-
+    
     start_epoch = 0
     if args.dit_checkpoint is not None:
-        start_epoch = load_checkpoint(args.dit_checkpoint, dit, optimizer, device, ema=ema)
+        start_epoch = load_checkpoint(args.dit_checkpoint, dit, optimizer, device)
         for g in optimizer.param_groups:
             g["lr"] = args.dit_lr
         if is_main():
             print(f"  Resumed from epoch {start_epoch}, lr={args.dit_lr}")
+
+    ema_dit = copy.deepcopy(dit)
+    if args.dit_checkpoint is not None:
+        ckpt = torch.load(args.dit_checkpoint, map_location=device)
+        if "ema" in ckpt:
+            ema_dit.load_state_dict(ckpt["ema"])
+            if is_main():
+                print("  Loaded EMA from the checkpoint")
+        elif is_main():
+            print("  No EMA in the checkpoint; starting it from the resumed weights")
+        del ckpt
 
     if is_ddp():
         dit = DDP(dit, device_ids=[device.index])
@@ -138,9 +146,9 @@ def train_dit(args, device):
             if (step + 1) % args.dit_accumulation_steps == 0:
                 grad_norm = torch.nn.utils.clip_grad_norm_(dit.parameters(), max_norm=1.0)
                 optimizer.step()
+                update_ema_dit(args=args, ema_model=ema_dit, model=dit)
                 optimizer.zero_grad()
                 scheduler.step()
-                update_ema(ema, unwrap(dit), args.dit_ema_decay)
                 grad_norms.append(grad_norm.detach())
 
             total_loss  += loss.item()
@@ -156,11 +164,13 @@ def train_dit(args, device):
                   f"clipped={(g > 1.0).float().mean() * 100:.0f}%")
 
             if epoch % args.save_every == 0 or epoch == args.dit_epochs:
-                path = os.path.join(args.dit_checkpoint_dir, f"dit_epoch{epoch:04d}.pt")
+                path     = os.path.join(args.dit_checkpoint_dir, f"dit_epoch{epoch:04d}.pt")
+                
                 save_checkpoint({"model":     unwrap(dit).state_dict(),
-                                 "ema":       ema.state_dict(),
+                                 "ema":       ema_dit.state_dict(),
                                  "optimizer": optimizer.state_dict(),
                                  "epoch":     epoch}, path)
+                
                 print(f"  Saved {path}")
 
 

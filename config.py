@@ -43,8 +43,7 @@ def get_args():
     p.add_argument("--vae_lr", type=float, default=1e-4)
     p.add_argument("--dit_lr", type=float, default=1e-4)
     p.add_argument("--dit_accumulation_steps", type=int, default=8)
-    p.add_argument("--dit_ema_decay", type=float, default=0.999,
-                   help="EMA decay for the DiT weights, applied once per optimizer step")
+    p.add_argument("--beta", type=float, default=0.999)
     p.add_argument("--beta_kl", type=float, default=1e-4,
                    help="KL divergence weight")
     p.add_argument("--w_perceptual", type=float, default=0.1,

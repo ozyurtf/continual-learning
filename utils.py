@@ -61,11 +61,9 @@ def save_checkpoint(state: dict, path: str) -> None:
 
 def load_checkpoint(path: str, model: torch.nn.Module,
                     optimizer: torch.optim.Optimizer = None,
-                    device: torch.device = torch.device("cpu"),
-                    ema: torch.nn.Module = None) -> int:
+                    device: torch.device = torch.device("cpu")) -> int:
     """
-    Load model (and optionally optimizer and EMA) state from checkpoint.
-    A checkpoint saved before EMA existed starts the EMA from the model weights.
+    Load model (and optionally optimizer) state from checkpoint.
 
     Returns:
         start_epoch (int): epoch to resume from
@@ -74,8 +72,6 @@ def load_checkpoint(path: str, model: torch.nn.Module,
     model.load_state_dict(ckpt["model"])
     if optimizer is not None and "optimizer" in ckpt:
         optimizer.load_state_dict(ckpt["optimizer"])
-    if ema is not None:
-        ema.load_state_dict(ckpt.get("ema", ckpt["model"]))
     return ckpt.get("epoch", 0)
 
 
