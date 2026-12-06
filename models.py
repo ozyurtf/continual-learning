@@ -517,6 +517,7 @@ class DiT(nn.Module):
                 for dit_block in self.dit:
                     z_final = dit_block(z_final, t)                                                    #    B x 8         x 600      x 512
 
+                z_final    = self.norm_final(z_final)
                 z_final    = self.linear(z_final)                                                      #    B x 8         x 600      x 128
                 z_final    = z_final.permute(0, 3, 1, 2)                                               #    B x 128       x 8        x 600
                 z_final    = z_final.reshape(B, num_channels, patch_dim, num_latents, num_patches)     #    B x 32  x 4   x 8        x 600
