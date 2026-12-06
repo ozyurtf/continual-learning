@@ -10,6 +10,8 @@ from config import get_args
 from models import DiT
 from dataset import LatentDataset
 from utils import save_checkpoint, load_checkpoint
+from torch.optim.lr_scheduler import LambdaLR
+import math
 
 mse = torch.nn.MSELoss()
 
@@ -72,6 +74,18 @@ def train_dit(args, device):
     
     optimizer = torch.optim.Adam(dit.parameters(), lr=args.dit_lr)
 
+    total_steps = args.dit_epochs * len(loader)
+    warmup_steps = int(0.05 * total_steps)
+
+    def lr_lambda(step):
+        if step < warmup_steps:
+            return step / warmup_steps
+
+        progress = (step - warmup_steps) / (total_steps - warmup_steps)
+        return 0.5 * (1 + math.cos(math.pi * progress))
+
+    scheduler = LambdaLR(optimizer, lr_lambda)
+
     start_epoch = 0
     if args.dit_checkpoint is not None:
         start_epoch = load_checkpoint(args.dit_checkpoint, dit, optimizer, device)
@@ -93,6 +107,7 @@ def train_dit(args, device):
         dit.train()
         total_loss = 0.0 
         n_batches = 0
+        grad_norms = []
         
         for z_clean_past, z_clean_future in tqdm(loader, desc=f"Epoch {epoch}/{args.dit_epochs}", leave=False, disable=not is_main()):
             z_clean_past = z_clean_past.to(device)
@@ -104,14 +119,21 @@ def train_dit(args, device):
 
             optimizer.zero_grad()
             loss.backward()
+            grad_norm = torch.nn.utils.clip_grad_norm_(dit.parameters(), max_norm=1.0)
             optimizer.step()
+            scheduler.step()    
 
+            grad_norms.append(grad_norm.detach())
             total_loss  += loss.item()
             n_batches   += 1
 
         if is_main():
             n = max(n_batches, 1)
-            print(f"[DiT] epoch {epoch:4d}  loss={total_loss / n:.4f}  ")
+            g = torch.stack(grad_norms).float().cpu()
+            print(f"[DiT] epoch {epoch:4d}  loss={total_loss / n:.4f}  "
+                  f"lr={scheduler.get_last_lr()[0]:.2e}  "
+                  f"grad_norm median={g.median():.3f} max={g.max():.3f}  "
+                  f"clipped={(g > 1.0).float().mean() * 100:.0f}%")
 
             if epoch % args.save_every == 0 or epoch == args.dit_epochs:
                 path = os.path.join(args.dit_checkpoint_dir, f"dit_epoch{epoch:04d}.pt")

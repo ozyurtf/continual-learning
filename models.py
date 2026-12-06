@@ -373,6 +373,7 @@ class DiT(nn.Module):
         self.emb_grid_spot             = nn.Parameter(torch.zeros(1, 1,                                     600, 512))
         self.emb_latent                = nn.Parameter(torch.zeros(1, num_past_latents + num_future_latents, 1,   512))
 
+        self.norm_final                = nn.LayerNorm(512)
         self.linear                    = nn.Linear(512, 128)
 
         self.register_buffer("latent_mean", torch.load(f"{latent_root}/video_train/stats/latent_mean.pt", map_location="cpu").float())
@@ -451,6 +452,7 @@ class DiT(nn.Module):
         for dit_block in self.dit:
             z_final = dit_block(z_final, t)                                                   #    B x 8         x 600      x 512
 
+        z_final    = self.norm_final(z_final)                                                 #    B x 8         x 600      x 512
         z_final    = self.linear(z_final)                                                     #    B x 8         x 600      x 128
         z_final    = z_final.permute(0, 3, 1, 2)                                              #    B x 128       x 8        x 600
         z_final    = z_final.reshape(B, num_channels, patch_dim, num_latents, num_patches)    #    B x 32  x 4   x 8        x 600
