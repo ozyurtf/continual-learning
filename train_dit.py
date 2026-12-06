@@ -75,8 +75,10 @@ def train_dit(args, device):
     start_epoch = 0
     if args.dit_checkpoint is not None:
         start_epoch = load_checkpoint(args.dit_checkpoint, dit, optimizer, device)
+        for g in optimizer.param_groups:
+            g["lr"] = args.dit_lr
         if is_main():
-            print(f"  Resumed from epoch {start_epoch}")
+            print(f"  Resumed from epoch {start_epoch}, lr={args.dit_lr}")
 
     if is_ddp():
         dit = DDP(dit, device_ids=[device.index])
