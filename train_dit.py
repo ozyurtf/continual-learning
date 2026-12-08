@@ -85,32 +85,34 @@ def train_dit(args, device):
 
     optimizer = torch.optim.Adam(dit.parameters(), lr=args.dit_lr)
 
-    start_epoch = 0
-    if args.dit_checkpoint is not None:
-        start_epoch = load_checkpoint(args.dit_checkpoint, dit, optimizer, device)
-
-    # One schedule planned over all dit_epochs. On resume, it picks up at the
-    # global optimizer step where start_epoch ended instead of restarting at 0.
-    total_steps = (args.dit_epochs * len(loader)) // args.dit_accumulation_steps
+    total_steps = args.dit_epochs * len(loader) // args.dit_accumulation_steps
     warmup_steps = int(0.05 * total_steps)
-    start_step = (start_epoch * len(loader)) // args.dit_accumulation_steps
 
     def lr_lambda(step):
-        step = step + start_step
+        start_step = start_epoch * len(loader) // args.dit_accumulation_steps
+        step += start_step
+
         if step < warmup_steps:
             return step / warmup_steps
 
-        progress = min((step - warmup_steps) / (total_steps - warmup_steps), 1.0)
-        return 0.5 * (1 + math.cos(math.pi * progress))
+        progress     = (step - warmup_steps) / (total_steps - warmup_steps)
+        angle        = math.pi * progress
+        wave         = math.cos(angle)
+        shifted_wave = 1 + wave  
+        scaled_wave  = 0.5 * shifted_wave
+        return scaled_wave
 
-    # The loaded optimizer state carries the old run's lr; the peak comes from --dit_lr.
-    for g in optimizer.param_groups:
-        g["initial_lr"] = args.dit_lr
-    scheduler = LambdaLR(optimizer, lr_lambda)
+    
+    start_epoch = 0
+    if args.dit_checkpoint is not None:
+        start_epoch = load_checkpoint(args.dit_checkpoint, dit, optimizer, device)
+        for g in optimizer.param_groups:
+            g["initial_lr"] = args.dit_lr
 
-    if start_epoch > 0 and is_main():
-        print(f"  Resumed from epoch {start_epoch} (global step {start_step}/{total_steps}), "
-              f"lr={scheduler.get_last_lr()[0]:.2e}")
+    scheduler = LambdaLR(optimizer, lr_lambda)            
+        
+    if args.dit_checkpoint is not None and is_main():
+        print(f"  Resumed from epoch {start_epoch}, lr={scheduler.get_last_lr()[0]}")
 
     ema_dit = copy.deepcopy(dit)
     if args.dit_checkpoint is not None:

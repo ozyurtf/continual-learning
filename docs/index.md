@@ -68,6 +68,12 @@ A validation video that was not seen by the 3D VAE during training is reconstruc
 </p>
 
 
+#### Learning-Rate Schedule
+<p align="center">
+  <img src="https://raw.githubusercontent.com/ozyurtf/continual-learning/main/figures/dit-lr-schedule.svg" alt="Learning-rate schedule and one optimizer step">
+</p>
+
+
 #### Generation
 <p align="center">
   <img src="https://raw.githubusercontent.com/ozyurtf/continual-learning/main/figures/dit-generation.svg" alt="Generating 16 future frames with the latent diffusion transformer">
