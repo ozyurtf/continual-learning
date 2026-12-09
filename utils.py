@@ -63,19 +63,44 @@ def save_checkpoint(state: dict, path: str) -> None:
     torch.save(state, path)
 
 
+def load_model_state(model: torch.nn.Module, state_dict: dict) -> bool:
+    """
+    load_state_dict that also accepts DiT checkpoints saved before QK-norm was added.
+    The only keys allowed to be missing are the new q_norm / k_norm parameters,
+    which then keep their fresh initialisation (weight 1, bias 0). Anything else
+    that doesn't match still raises.
+
+    Returns:
+        True if the q_norm / k_norm parameters were missing from the checkpoint
+    """
+    missing, unexpected = model.load_state_dict(state_dict, strict=False)
+    other_missing = [k for k in missing if ".q_norm." not in k and ".k_norm." not in k]
+    if unexpected or other_missing:
+        raise RuntimeError(f"Checkpoint does not match the model: "
+                           f"missing={other_missing} unexpected={unexpected}")
+    if missing:
+        print(f"  Checkpoint has no QK-norm weights; {len(missing)} q_norm/k_norm tensors start fresh")
+    return len(missing) > 0
+
+
 def load_checkpoint(path: str, model: torch.nn.Module,
                     optimizer: torch.optim.Optimizer = None,
                     device: torch.device = torch.device("cpu")) -> int:
     """
     Load model (and optionally optimizer) state from checkpoint.
+    If the checkpoint predates QK-norm, the optimizer state is skipped:
+    its parameter list no longer matches the model's, so Adam starts fresh.
 
     Returns:
         start_epoch (int): epoch to resume from
     """
     ckpt = torch.load(path, map_location=device)
-    model.load_state_dict(ckpt["model"])
+    added_qk_norm = load_model_state(model, ckpt["model"])
     if optimizer is not None and "optimizer" in ckpt:
-        optimizer.load_state_dict(ckpt["optimizer"])
+        if added_qk_norm:
+            print("  Optimizer state not loaded (the model gained QK-norm parameters); Adam starts fresh")
+        else:
+            optimizer.load_state_dict(ckpt["optimizer"])
     return ckpt.get("epoch", 0)
 
 
@@ -122,9 +147,9 @@ def load_dit(path: str,
 
     ckpt = torch.load(path, map_location=device)
     if use_ema:
-        dit.load_state_dict(ckpt["ema"]) 
-    else: 
-        dit.load_state_dict(ckpt["model"])
+        load_model_state(dit, ckpt["ema"])
+    else:
+        load_model_state(dit, ckpt["model"])
     epoch = ckpt.get("epoch", "?")
     print(f"Loaded {path}")
     return dit, epoch
