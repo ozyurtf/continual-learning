@@ -27,8 +27,8 @@ __pycache__
 make_vae3d_figures.py
 video*
 logs
-generate_vae.py
 make_dit_figures.py
 example.py
 vae_checkpoints
 dit_checkpoints
+vae_animation.py

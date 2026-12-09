@@ -1,8 +1,10 @@
 import os
+import json
 import torch
 import torch.nn.functional as F
-from models import VAE3D
+from models import VAE3D, DiT
 from torchcodec.decoders import VideoDecoder
+from torchcodec.encoders import VideoEncoder
 import torchvision.transforms.functional as TF
 
 dino_model = None
@@ -37,8 +39,10 @@ def perceptual_loss(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
 
     # DINOv2 patch size is 14 — resize spatial dims to nearest multiple of 14
     H, W = pred.shape[-2], pred.shape[-1]
+    
     H14 = max((H // 14) * 14, 14)
     W14 = max((W // 14) * 14, 14)
+
     pred_r   = F.interpolate(pred,   size=(H14, W14), mode="bilinear", align_corners=False)
     target_r = F.interpolate(target, size=(H14, W14), mode="bilinear", align_corners=False)
 
@@ -75,6 +79,26 @@ def load_checkpoint(path: str, model: torch.nn.Module,
     return ckpt.get("epoch", 0)
 
 
+def save_video(frames: torch.Tensor, path: str, fps: int = 25):
+    """
+    frames: 3 x T x H x W float in [0, 1] (VAE decoder output, sigmoid)
+    Writes an .mp4 at `path` (CLEVRER is 25 fps).
+    """
+    frames = frames.detach().cpu().float()                          #   3 x T x H x W
+    frames = frames.clamp(0, 1).mul(255).round().to(torch.uint8)    #   3 x T x H x W   uint8
+    frames = frames.permute(1, 0, 2, 3).contiguous()                #   T x 3 x H x W   (what VideoEncoder expects)
+
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    VideoEncoder(frames, frame_rate=fps).to_file(path)
+
+
+def save_artifact(data: dict, path: str):
+    """Writes `data` as JSON at `path`."""
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w") as f:
+        json.dump(data, f, indent=2)
+
+
 def load_video(path: str, img_h: int, img_w: int) -> torch.Tensor:
     """All frames of a video as (T, 3, img_h, img_w) float32 in [0, 1]."""
     decoder = VideoDecoder(path, dimension_order="NCHW")
@@ -82,23 +106,40 @@ def load_video(path: str, img_h: int, img_w: int) -> torch.Tensor:
     return TF.resize(frames, [img_h, img_w], antialias=True)
 
 
+def load_dit(path: str, 
+             num_blocks: int, 
+             use_ema:bool,
+             latent_root: str, 
+             num_future_latents: int, 
+             num_past_latents: int,
+             device: torch.device): 
+    
+    dit = DiT(num_blocks         = num_blocks, 
+              latent_root        = latent_root, 
+              num_future_latents = num_future_latents, 
+              num_past_latents   = num_past_latents,
+              device             = device).to(device)
+
+    ckpt = torch.load(path, map_location=device)
+    if use_ema:
+        dit.load_state_dict(ckpt["ema"]) 
+    else: 
+        dit.load_state_dict(ckpt["model"])
+    epoch = ckpt.get("epoch", "?")
+    print(f"Loaded {path}")
+    return dit, epoch
+
+
 def load_vae(path: str, device: torch.device, c_z: int = 32, channels: tuple = (64, 128, 256), use_attention = True, seed: int = 0):
     """
     Returns (vae, epoch). path = "init" gives the untrained model (epoch 0):
     freshly initialised weights, seeded so the result is reproducible.
     """
-    if path == "init":
-        torch.manual_seed(seed)
-        vae = VAE3D(c_z=c_z).to(device)
-        epoch = 0
-        print(f"Initialised an untrained VAE3D (epoch 0, seed {seed})")
-    else:
-        vae = VAE3D(c_z=c_z, channels=channels, use_attention=use_attention).to(device)
-        ckpt = torch.load(path, map_location=device)
-        vae.load_state_dict(ckpt["model"])
-        epoch = ckpt.get("epoch", "?")
-        print(f"Loaded {path} (epoch {epoch})")
-    vae.eval()
+    vae = VAE3D(c_z = c_z, channels = channels, use_attention = use_attention).to(device)
+    ckpt = torch.load(path, map_location=device)
+    vae.load_state_dict(ckpt["model"])
+    epoch = ckpt.get("epoch", "?")
+    print(f"Loaded {path} (epoch {epoch})")
     return vae, epoch
 
 

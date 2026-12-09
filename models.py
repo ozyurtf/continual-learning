@@ -356,7 +356,7 @@ class DiTBlock(nn.Module):
 
 
 class DiT(nn.Module):
-    def __init__(self, L, device, latent_root, num_past_latents, num_future_latents):
+    def __init__(self, num_blocks, latent_root, num_past_latents, num_future_latents, device):
         super().__init__()
         self.T                         = 1000
         self.betas                     = torch.linspace(1e-4, 0.02, self.T, device = device)
@@ -366,8 +366,11 @@ class DiT(nn.Module):
         self.sqrt_one_minus_alphas_bar = (1.0 - self.alphas_bar).sqrt()
         self.num_past_latents          = num_past_latents
         self.num_future_latents        = num_future_latents
+        self.img_channels              = 3
+        self.H                         = 160 
+        self.W                         = 240
 
-        self.dit                       = nn.ModuleList([DiTBlock() for _ in range(L)])
+        self.dit                       = nn.ModuleList([DiTBlock() for _ in range(num_blocks)])
 
         self.emb_patch                 = nn.Linear(128, 512)
         self.emb_grid_spot             = nn.Parameter(torch.zeros(1, 1,                                     600, 512))
@@ -468,7 +471,7 @@ class DiT(nn.Module):
         return noise_pred, noise_gt                                                           #    B x 32 x 4    x 40       x 60
     
     @torch.no_grad()
-    def generate(self, x_clean_past, vae):
+    def generate_from_frames(self, x_clean_past, vae):
         """
         vae: the frozen VAE3D used to encode the past frames and decode the predicted latents
              (e.g. from utils.load_vae, which returns it in eval mode). It is passed in rather than
@@ -525,10 +528,10 @@ class DiT(nn.Module):
                                             patch_dim // 2, patch_dim // 2, 
                                             num_latents, 
                                             zH // 2, zW // 2)                                          #    B x 32  x 2x2 x 8        x 20x30 
-                z_final = z_final.permute(0, 1, 4, 5, 2, 6, 3)                                         #    B x 32  x 8   x 20x2     x 30x2 
-                z_final = z_final.reshape(z_combined.shape)                                            #    B x 32 x 8    x 40       x 60
+                z_final    = z_final.permute(0, 1, 4, 5, 2, 6, 3)                                      #    B x 32  x 8   x 20x2     x 30x2 
+                z_final    = z_final.reshape(z_combined.shape)                                         #    B x 32 x 8    x 40       x 60
 
-                noise_pred = z_final[:, :, -self.num_future_latents:, :, :]                            #    B x 32 x 4    x 40       x 60
+                noise_pred     = z_final[:, :, -self.num_future_latents:, :, :]                        #    B x 32 x 4    x 40       x 60
                 z_noisy_future = self.diffusion_backward(z_noisy_future, noise_pred, t, i)             #    B x 32 x 4    x 40       x 60
 
             z_noisy_future = z_noisy_future * self.latent_std + self.latent_mean                       #    B x 32 x 4    x 40       x 60
@@ -539,3 +542,61 @@ class DiT(nn.Module):
             future_frames  = future_frames.permute(0, 2, 1, 3, 4, 5)                                   #    B x 3  x 4    x 4        x 160 x 240
             future_frames  = future_frames.reshape(B, img_channels, self.num_future_latents * 4, H, W) #    B x 3  x 16              x 160 x 240
         return future_frames
+
+    @torch.no_grad()
+    def generate_from_latents(self, z_clean_past, vae):
+        """
+        vae: the frozen VAE3D used to encode the past frames and decode the predicted latents
+             (e.g. from utils.load_vae, which returns it in eval mode). It is passed in rather than
+             stored on the DiT, so it stays out of the DiT's parameters, checkpoints and train() calls.
+        """
+        with torch.no_grad():
+                                                                                                                        #    B x 32  x 4   x 40  x 60
+            B, zCh, num_latents, zH, zW = z_clean_past.shape                                                                                                       
+            z_norm_past                 = (z_clean_past - self.latent_mean) / self.latent_std                           #    B x 32  x 4   x 40  x 60
+
+            z_noisy_future = torch.randn(B, zCh, self.num_future_latents, zH, zW,
+                                        device=z_norm_past.device, dtype=z_norm_past.dtype)                             #    B x 32  x 4   x 40  x 60
+        
+            for i in range(self.T - 1, -1, -1): 
+                t = torch.full((B,), i, device=z_clean_past.device, dtype=torch.long)                                   #    B
+                z_combined = torch.cat((z_norm_past, z_noisy_future), dim = 2)                                          #    B x 32  x 8   x 40  x 60
+                z_patches  = z_combined.unfold(-2, 2, 2).unfold(-2, 2, 2)                                               #    B x 32  x 8   x 20  x 30 x 2x2
+                z_patches  = torch.flatten(z_patches, start_dim=5)                                                      #    B x 32  x 8   x 20  x 30 x 4
+                z_patches  = z_patches.flatten(start_dim=3, end_dim=4)                                                  #    B x 32  x 8   x 600      x 4
+                z_patches  = z_patches.permute(0, 1, 4, 2, 3)                                                           #    B x 32  x 4   x 8        x 600
+            
+                B, num_channels, patch_dim, num_latents, num_patches  = z_patches.shape
+
+                z_patches  = z_patches.reshape(B, num_channels * patch_dim, num_latents, num_patches)                   #    B x 128       x 8        x 600
+                z_patches  = z_patches.permute(0, 2, 3, 1)                                                              #    B x 8         x 600      x 128
+
+                z_tokens   = self.emb_patch(z_patches)                                                                  #    B x 8         x 600      x 512
+                z_tokens   = z_tokens + self.emb_grid_spot + self.emb_latent                                            #    B x 8         x 600      x 512
+
+                z_final    = z_tokens                                                                                   #    B x 8         x 600      x 512    
+                for dit_block in self.dit:
+                    z_final = dit_block(z_final, t)                                                                     #    B x 8         x 600      x 512
+
+                z_final    = self.norm_final(z_final)
+                z_final    = self.linear(z_final)                                                                       #    B x 8         x 600      x 128
+                z_final    = z_final.permute(0, 3, 1, 2)                                                                #    B x 128       x 8        x 600
+                z_final    = z_final.reshape(B, num_channels, patch_dim, num_latents, num_patches)                      #    B x 32  x 4   x 8        x 600
+                z_final    = z_final.reshape(B, num_channels, 
+                                            patch_dim // 2, patch_dim // 2, 
+                                            num_latents, 
+                                            zH // 2, zW // 2)                                                           #    B x 32  x 2x2 x 8        x 20x30 
+                z_final = z_final.permute(0, 1, 4, 5, 2, 6, 3)                                                          #    B x 32  x 8   x 20x2     x 30x2 
+                z_final = z_final.reshape(z_combined.shape)                                                             #    B x 32 x 8    x 40       x 60
+
+                noise_pred = z_final[:, :, -self.num_future_latents:, :, :]                                             #    B x 32 x 4    x 40       x 60
+                z_noisy_future = self.diffusion_backward(z_noisy_future, noise_pred, t, i)                              #    B x 32 x 4    x 40       x 60
+
+            z_noisy_future = z_noisy_future * self.latent_std + self.latent_mean                                        #    B x 32 x 4    x 40       x 60
+            z_noisy_future = z_noisy_future.permute(0, 2, 1, 3, 4)                                                      #    B x 4  x 32   x 40       x 60
+            z_noisy_future = z_noisy_future.reshape(B * self.num_future_latents, zCh, 1, zH, zW)                        #   4B x 32 x 1    x 40       x 60
+            future_frames  = vae.decode(z_noisy_future)                                                                 #   4B x 3  x 4    x 160      x 240
+            future_frames  = future_frames.reshape(B, self.num_future_latents, self.img_channels, 4, self.H, self.W)    #    B x 4  x 3    x 4        x 160 x 240
+            future_frames  = future_frames.permute(0, 2, 1, 3, 4, 5)                                                    #    B x 3  x 4    x 4        x 160 x 240
+            future_frames  = future_frames.reshape(B, self.img_channels, self.num_future_latents * 4, self.H, self.W)   #    B x 3  x 16              x 160 x 240
+        return future_frames    

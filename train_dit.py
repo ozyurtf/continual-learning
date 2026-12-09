@@ -69,7 +69,7 @@ def train_dit(args, device):
     sampler = DistributedSampler(dataset, shuffle=True) if is_ddp() else None
 
     loader = DataLoader(
-        dataset,
+        dataset = dataset,
         batch_size=args.batch_size,
         shuffle=(sampler is None),
         sampler=sampler,
@@ -77,11 +77,11 @@ def train_dit(args, device):
         pin_memory=(device.type == "cuda"),
     )
 
-    dit = DiT(L=8, 
-              device=device, 
+    dit = DiT(num_blocks=args.dit_num_blocks, 
               latent_root=args.latent_root, 
               num_past_latents=args.num_past_latents, 
-              num_future_latents=args.num_future_latents).to(device)
+              num_future_latents=args.num_future_latents,
+              device=device).to(device)
 
     optimizer = torch.optim.Adam(dit.parameters(), lr=args.dit_lr)
 
@@ -142,7 +142,7 @@ def train_dit(args, device):
         grad_norms = []
 
         optimizer.zero_grad()
-        for z_clean_past, z_clean_future in tqdm(loader, desc=f"Epoch {epoch}/{args.dit_epochs}", leave=False, disable=not is_main()):
+        for _, _, z_clean_past, z_clean_future, _ in tqdm(loader, desc=f"Epoch {epoch}/{args.dit_epochs}", leave=False, disable=not is_main()):
             z_clean_past = z_clean_past.to(device)
             z_clean_future = z_clean_future.to(device)
 

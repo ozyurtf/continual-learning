@@ -14,7 +14,7 @@ SPLIT_DIRS = {
 }
 
 
-def find_paths(root: str, split: str, type: str, video_folders=None, max_videos: int = None) -> list[str]:
+def find_paths(root: str, split: str, type: str, video_folders = None, max_videos: int = None) -> list[str]:
     """Return sorted list of MP4 or latent paths for the given split, optionally capped."""
     base = os.path.join(root, SPLIT_DIRS[split])
     if video_folders is not None:
@@ -99,7 +99,7 @@ class VideoDataset(Dataset):
 
     def __init__(self, data_root: str, split: str, seq_len: int = 1,
                  img_h: int = 320, img_w: int = 480,
-                 video_folders=None, max_videos: int = None,
+                 video_folders = None, max_videos: int = None,
                  random_start: bool = True):
         super().__init__()
         self.data_root    = data_root
@@ -110,11 +110,11 @@ class VideoDataset(Dataset):
         self.img_w        = img_w
         self.random_start = random_start
 
-        self.mp4_paths = find_paths(root = data_root, 
-                                    split = split, 
+        self.mp4_paths = find_paths(root          = data_root, 
+                                    split         = split, 
                                     video_folders = video_folders, 
-                                    max_videos=max_videos, 
-                                    type = ".mp4")
+                                    max_videos    = max_videos, 
+                                    type          = ".mp4")
         if not self.mp4_paths:
             raise FileNotFoundError(
                 f"No MP4 files found for split '{split}' "
@@ -126,8 +126,8 @@ class VideoDataset(Dataset):
 
     def __getitem__(self, idx: int) -> tuple[str, str, torch.Tensor]:
         clip = load_clip(self.mp4_paths[idx], 
-                         self.seq_len, 
-                         self.img_h, 
+                         self.seq_len,
+                         self.img_h,
                          self.img_w, 
                          random_start=self.random_start)
         
@@ -156,7 +156,8 @@ class LatentDataset(Dataset):
                  num_past_latents: int, 
                  num_future_latents: int, 
                  video_folders = None, 
-                 max_videos: int = None):
+                 max_videos: int = None,
+                 random_start: bool = True):
         
         super().__init__()
         self.latent_root        = latent_root
@@ -168,6 +169,7 @@ class LatentDataset(Dataset):
                                              type          = ".pt")
         self.num_past_latents   = num_past_latents
         self.num_future_latents = num_future_latents
+        self.random_start       = random_start
         if not self.latent_paths:
             raise FileNotFoundError(
                 f"No latents found for split '{split}' "
@@ -177,7 +179,7 @@ class LatentDataset(Dataset):
     def __len__(self) -> int:
         return len(self.latent_paths)
 
-    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor]:
+    def __getitem__(self, idx: int) -> tuple[str, str, torch.Tensor, torch.Tensor, int]:
         latent_path = self.latent_paths[idx]
         i           = self.num_past_latents
         j           = self.num_future_latents
@@ -190,8 +192,14 @@ class LatentDataset(Dataset):
                 f"{num_latents} latents in {latent_path}"
             )
 
-        start = random.randint(0, num_latents - (i + j))
+        if self.random_start:
+            start = random.randint(0, num_latents - (i + j))
+        else: 
+            start = 0
+        
+        video_group = os.path.basename(os.path.dirname(latent_path))
+        video_file  = os.path.basename(latent_path)
 
         z_clean_past   = z_all[:, start: start + i,          :, :]
         z_clean_future = z_all[:, start + i: start + i + j,  :, :]
-        return z_clean_past, z_clean_future
+        return video_group, video_file, z_clean_past, z_clean_future, start
