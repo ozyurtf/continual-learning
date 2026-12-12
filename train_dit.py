@@ -9,7 +9,7 @@ from tqdm import tqdm
 from config import get_args
 from models import DiT
 from dataset import LatentDataset
-from utils import save_checkpoint, load_checkpoint, load_model_state
+from utils import save_checkpoint, load_checkpoint
 from torch.optim.lr_scheduler import LambdaLR
 import math
 import copy
@@ -118,7 +118,7 @@ def train_dit(args, device):
     if args.dit_checkpoint is not None:
         ckpt = torch.load(args.dit_checkpoint, map_location=device)
         if "ema" in ckpt:
-            load_model_state(ema_dit, ckpt["ema"])
+            ema_dit.load_state_dict(ckpt["ema"])
             if is_main():
                 print("  Loaded EMA from the checkpoint")
         elif is_main():
@@ -171,11 +171,6 @@ def train_dit(args, device):
                   f"lr={scheduler.get_last_lr()[0]:.2e}  "
                   f"grad_norm median={g.median():.3f} max={g.max():.3f}  "
                   f"clipped={(g > 1.0).float().mean() * 100:.0f}%")
-
-            attn = unwrap(dit).dit[0].temporal_attn                                     # the layer that ran away without QK-norm
-            W    = attn.in_proj_weight.detach()
-            print(f"      temporal block 0  |W_q|={W[:512].norm():.1f}  |W_k|={W[512:1024].norm():.1f}  "
-                  f"q_norm gain={attn.q_norm.weight.abs().mean():.2f}  k_norm gain={attn.k_norm.weight.abs().mean():.2f}")
 
             if epoch % args.save_every == 0 or epoch == args.dit_epochs:
                 path     = os.path.join(args.dit_checkpoint_dir, f"dit_epoch{epoch:04d}.pt")

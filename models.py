@@ -3,6 +3,59 @@ import torch.nn as nn
 import torch.nn.functional as F
 import math
 
+class QKNormAttention(nn.Module): 
+    def __init__(self, embed_dim, num_heads): 
+        super().__init__()
+        self.embed_dim   = embed_dim
+        self.num_heads   = num_heads
+
+        self.qnorm       = torch.nn.LayerNorm(embed_dim // num_heads)
+        self.knorm       = torch.nn.LayerNorm(embed_dim // num_heads)
+
+        self.Wq          = nn.Parameter(torch.randn(embed_dim, embed_dim))
+        self.Wk          = nn.Parameter(torch.randn(embed_dim, embed_dim))
+        self.Wv          = nn.Parameter(torch.randn(embed_dim, embed_dim))
+
+        nn.init.trunc_normal_(self.Wq,    std=0.02)
+        nn.init.trunc_normal_(self.Wk,    std=0.02)
+        nn.init.trunc_normal_(self.Wv,    std=0.02)
+
+        self.linear = torch.nn.Linear(embed_dim, embed_dim)
+
+    def qkv_compute(self, X: torch.Tensor, Y: torch.Tensor, Z: torch.Tensor):
+ 
+        Q = X @ self.Wq
+        K = Y @ self.Wk
+        V = Z @ self.Wv
+
+        return Q, K, V
+
+    def split_heads(self, M: torch.Tensor):
+        B, num_tokens, _   = M.shape                                           # B x 600 x 512
+        embed_dim_per_head = self.embed_dim // self.num_heads
+        M = M.reshape(B, num_tokens, self.num_heads, embed_dim_per_head)       # B x 600 x 8   x 64
+        M = M.permute(0, 2, 1, 3)                                              # B x 8   x 600 x 64
+        return M
+
+    def forward(self, X: torch.Tensor, Y: torch.Tensor, Z: torch.Tensor):
+        B, num_tokens, _ = X.shape                                             # B x 600 x 512
+        Q, K, V = self.qkv_compute(X, Y, Z)                                    # B x 600 x 512
+
+        Q       = self.split_heads(Q)                                          # B x 8 x 600 x 64
+        K       = self.split_heads(K)                                          # B x 8 x 600 x 64
+        V       = self.split_heads(V)                                          # B x 8 x 600 x 64
+
+        QNorm   = self.qnorm(Q)                                                # B x 8   x 600 x 64
+        KNorm   = self.knorm(K)                                                # B x 8   x 600 x 64
+
+        output  = F.scaled_dot_product_attention(QNorm, KNorm, V)              # B x 8   x 600 x 64
+
+        output  = output.permute(0, 2, 1, 3)                                   # B x 600 x 8   x 64
+        output  = output.reshape(B, num_tokens, self.embed_dim)                # B x 600 x 512
+        output  = self.linear(output)                                          # B x 600 x 512
+        return output
+
+
 class SelfAttention(nn.Module):
     """
     Self-attention over all spatial positions, with a residual connection.
@@ -11,7 +64,7 @@ class SelfAttention(nn.Module):
     def __init__(self, ch: int, groups: int = 32, num_heads: int = 4):
         super().__init__()
         self.norm = nn.GroupNorm(groups, ch)
-        self.attn = nn.MultiheadAttention(ch, num_heads=num_heads, batch_first=True)
+        self.attn = nn.MultiheadAttention(embed_dim = ch, num_heads = num_heads, batch_first = True)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         b, c, t, h, w = x.shape
@@ -272,51 +325,13 @@ class VAE3D(nn.Module):
         return -0.5 * torch.mean(1 + log_var - mu.pow(2) - log_var.exp())
 
 
-class QKNormAttention(nn.Module):
-    """
-    Multi-head self-attention with QK-norm.
-
-    q and k are normalised per head (LayerNorm over the 64 head dims) before the dot product,
-    so the attention logits stay bounded even if W_q and W_k keep growing. Without it the
-    logits grow with ‖W_q‖·‖W_k‖, the softmax saturates and the gradients start to spike.
-
-    Parameter names match nn.MultiheadAttention (in_proj_weight, in_proj_bias, out_proj),
-    so checkpoints saved before QK-norm still load; only q_norm and k_norm start fresh.
-    """
-
-    def __init__(self, embed_dim: int = 512, num_heads: int = 8):
-        super().__init__()
-        self.num_heads      = num_heads
-        self.head_dim       = embed_dim // num_heads
-        self.in_proj_weight = nn.Parameter(torch.empty(3 * embed_dim, embed_dim))             #   W_q, W_k, W_v stacked: 1536 x 512
-        self.in_proj_bias   = nn.Parameter(torch.zeros(3 * embed_dim))
-        self.out_proj       = nn.Linear(embed_dim, embed_dim)
-        self.q_norm         = nn.LayerNorm(self.head_dim)
-        self.k_norm         = nn.LayerNorm(self.head_dim)
-        nn.init.xavier_uniform_(self.in_proj_weight)                                           #   same init as nn.MultiheadAttention
-        nn.init.zeros_(self.out_proj.bias)
-
-    def forward(self, x):
-        B, N, D = x.shape                                                                       #   B x N x 512
-        qkv     = F.linear(x, self.in_proj_weight, self.in_proj_bias)                           #   B x N x 1536
-        q, k, v = qkv.chunk(3, dim = -1)                                                        #   B x N x 512 (each)
-        q       = q.reshape(B, N, self.num_heads, self.head_dim).transpose(1, 2)                #   B x 8 x N x 64
-        k       = k.reshape(B, N, self.num_heads, self.head_dim).transpose(1, 2)                #   B x 8 x N x 64
-        v       = v.reshape(B, N, self.num_heads, self.head_dim).transpose(1, 2)                #   B x 8 x N x 64
-        q       = self.q_norm(q)                                                                #   B x 8 x N x 64
-        k       = self.k_norm(k)                                                                #   B x 8 x N x 64
-        out     = F.scaled_dot_product_attention(q, k, v)                                       #   B x 8 x N x 64
-        out     = out.transpose(1, 2).reshape(B, N, D)                                          #   B x N x 512
-        return self.out_proj(out)                                                               #   B x N x 512
-
-
 class DiTBlock(nn.Module):
     def __init__(self):
         super().__init__()
         self.norm_spatial  = nn.LayerNorm(512)
         self.norm_temporal = nn.LayerNorm(512)
         self.norm_mlp      = nn.LayerNorm(512)
-        
+
         self.spatial_attn  = QKNormAttention(embed_dim = 512, num_heads = 8)
         self.temporal_attn = QKNormAttention(embed_dim = 512, num_heads = 8)
 
@@ -371,14 +386,14 @@ class DiTBlock(nn.Module):
 
         z_norm_spatial = self.norm_spatial(z_tokens)                                           #    B x 8   x 600 x 512
         z_spatial      = z_norm_spatial.reshape(num_latents * B, num_tokens, embedding_dim)    #   8B x       600 x 512
-        out_spatial    = self.spatial_attn(z_spatial)                                          #   8B x       600 x 512
+        out_spatial    = self.spatial_attn(z_spatial, z_spatial, z_spatial)                    #   8B x       600 x 512
         out_spatial    = out_spatial.reshape(z_tokens.shape)                                   #    B x 8   x 600 x 512
         z_tokens       = z_tokens + out_spatial                                                #    B x 8   x 600 x 512
 
         z_norm_temporal = self.norm_temporal(z_tokens)                                         #    B x 8   x 600 x 512
         z_norm_temporal = z_norm_temporal.permute(0, 2, 1, 3)                                  #    B x 600 x 8   x 512
         z_temporal      = z_norm_temporal.reshape(num_tokens * B, num_latents, embedding_dim)  # 600B       x 8   x 512
-        out_temporal    = self.temporal_attn(z_temporal)                                       # 600B       x 8   x 512
+        out_temporal    = self.temporal_attn(z_temporal, z_temporal, z_temporal)               # 600B       x 8   x 512
         out_temporal    = out_temporal.reshape(z_norm_temporal.shape)                          #    B x 600 x 8   x 512
         out_temporal    = out_temporal.permute(0, 2, 1, 3)                                     #    B x 8   x 600 x 512
         z_tokens        = z_tokens + out_temporal                                              #    B x 8   x 600 x 512
