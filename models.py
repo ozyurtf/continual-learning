@@ -8,25 +8,22 @@ class QKNormAttention(nn.Module):
         super().__init__()
         self.embed_dim   = embed_dim
         self.num_heads   = num_heads
+        self.in_proj_weight = nn.Parameter(torch.empty(3 * embed_dim, embed_dim))   # Wq, Wk, Wv stacked: 1536 x 512
+        self.in_proj_bias   = nn.Parameter(torch.zeros(3 * embed_dim))              # bq, bk, bv stacked: 1536
+        self.out_proj       = nn.Linear(embed_dim, embed_dim)
+        self.q_norm         = nn.LayerNorm(embed_dim // num_heads)
+        self.k_norm         = nn.LayerNorm(embed_dim // num_heads)
 
-        self.qnorm       = torch.nn.LayerNorm(embed_dim // num_heads)
-        self.knorm       = torch.nn.LayerNorm(embed_dim // num_heads)
-
-        self.Wq          = nn.Parameter(torch.randn(embed_dim, embed_dim))
-        self.Wk          = nn.Parameter(torch.randn(embed_dim, embed_dim))
-        self.Wv          = nn.Parameter(torch.randn(embed_dim, embed_dim))
-
-        nn.init.trunc_normal_(self.Wq,    std=0.02)
-        nn.init.trunc_normal_(self.Wk,    std=0.02)
-        nn.init.trunc_normal_(self.Wv,    std=0.02)
-
-        self.linear = torch.nn.Linear(embed_dim, embed_dim)
+        nn.init.xavier_uniform_(self.in_proj_weight)
+        nn.init.zeros_(self.out_proj.bias)
 
     def qkv_compute(self, X: torch.Tensor, Y: torch.Tensor, Z: torch.Tensor):
- 
-        Q = X @ self.Wq
-        K = Y @ self.Wk
-        V = Z @ self.Wv
+        Wq, Wk, Wv = self.in_proj_weight.chunk(3, dim = 0)                     # 512 x 512 (each)
+        bq, bk, bv = self.in_proj_bias.chunk(3, dim = 0)                       # 512       (each)
+
+        Q = F.linear(X, Wq, bq)                                                # X @ Wq.T + bq
+        K = F.linear(Y, Wk, bk)                                                # Y @ Wk.T + bk
+        V = F.linear(Z, Wv, bv)                                                # Z @ Wv.T + bv
 
         return Q, K, V
 
@@ -45,14 +42,14 @@ class QKNormAttention(nn.Module):
         K       = self.split_heads(K)                                          # B x 8 x num_tokens x 64
         V       = self.split_heads(V)                                          # B x 8 x num_tokens x 64
 
-        QNorm   = self.qnorm(Q)                                                # B x 8 x num_tokens x 64
-        KNorm   = self.knorm(K)                                                # B x 8 x num_tokens x 64
+        QNorm   = self.q_norm(Q)                                               # B x 8 x num_tokens x 64
+        KNorm   = self.k_norm(K)                                               # B x 8 x num_tokens x 64
 
         output  = F.scaled_dot_product_attention(QNorm, KNorm, V)              # B x 8 x num_tokens x 64
 
         output  = output.permute(0, 2, 1, 3)                                   # B x num_tokens x 8 x 64
         output  = output.reshape(B, num_tokens, self.embed_dim)                # B x num_tokens x 512
-        output  = self.linear(output)                                          # B x num_tokens x 512
+        output  = self.out_proj(output)                                        # B x num_tokens x 512
         return output
 
 
