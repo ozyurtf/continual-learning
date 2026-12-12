@@ -68,6 +68,12 @@ A validation video that was not seen by the 3D VAE during training is reconstruc
 </p>
 
 
+#### QK Norm
+<p align="center">
+  <img src="https://raw.githubusercontent.com/ozyurtf/continual-learning/main/figures/dit-qk-norm.svg" alt="Temporal attention without and with QK-norm">
+</p>
+
+
 #### Learning-Rate Schedule
 <p align="center">
   <img src="https://raw.githubusercontent.com/ozyurtf/continual-learning/main/figures/dit-lr-schedule.svg" alt="Learning-rate schedule and one optimizer step">
