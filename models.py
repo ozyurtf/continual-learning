@@ -6,8 +6,8 @@ import math
 class QKNormAttention(nn.Module): 
     def __init__(self, embed_dim, num_heads): 
         super().__init__()
-        self.embed_dim   = embed_dim
-        self.num_heads   = num_heads
+        self.embed_dim      = embed_dim
+        self.num_heads      = num_heads
         self.in_proj_weight = nn.Parameter(torch.empty(3 * embed_dim, embed_dim))   # Wq, Wk, Wv stacked: 1536 x 512
         self.in_proj_bias   = nn.Parameter(torch.zeros(3 * embed_dim))              # bq, bk, bv stacked: 1536
         self.out_proj       = nn.Linear(embed_dim, embed_dim)
@@ -631,9 +631,9 @@ class DiT(nn.Module):
                 z_final    = z_final.permute(0, 3, 1, 2)                                                                #    B x 128       x 8        x 600
                 z_final    = z_final.reshape(B, num_channels, patch_dim, num_latents, num_patches)                      #    B x 32  x 4   x 8        x 600
                 z_final    = z_final.reshape(B, num_channels, 
-                                            patch_dim // 2, patch_dim // 2, 
-                                            num_latents, 
-                                            zH // 2, zW // 2)                                                           #    B x 32  x 2x2 x 8        x 20x30 
+                                             patch_dim // 2, patch_dim // 2, 
+                                             num_latents, 
+                                             zH // 2, zW // 2)                                                          #    B x 32  x 2x2 x 8        x 20x30 
                 z_final = z_final.permute(0, 1, 4, 5, 2, 6, 3)                                                          #    B x 32  x 8   x 20x2     x 30x2 
                 z_final = z_final.reshape(z_combined.shape)                                                             #    B x 32 x 8    x 40       x 60
 

@@ -24,25 +24,25 @@ The full dataset can be downloaded from here: [http://clevrer.csail.mit.edu](htt
 
 #### Pipeline
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ozyurtf/continual-learning/main/figures/vae3d-pipeline.svg" alt="3D VAE pipeline">
+  <img src="https://raw.githubusercontent.com/ozyurtf/future-dit/main/figures/vae3d-pipeline.svg" alt="3D VAE pipeline">
 </p>
 
 
 #### Attention
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ozyurtf/continual-learning/main/figures/vae3d-attention.svg" alt="Self-attention">
+  <img src="https://raw.githubusercontent.com/ozyurtf/future-dit/main/figures/vae3d-attention.svg" alt="Self-attention">
 </p>
 
 
 #### Receptive Field
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ozyurtf/continual-learning/main/figures/vae3d-receptive-field.svg" alt="Receptive field">
+  <img src="https://raw.githubusercontent.com/ozyurtf/future-dit/main/figures/vae3d-receptive-field.svg" alt="Receptive field">
 </p>
 
 
 #### Sampling
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ozyurtf/continual-learning/main/figures/vae3d-sampling.svg" alt="Sampling z">
+  <img src="https://raw.githubusercontent.com/ozyurtf/future-dit/main/figures/vae3d-sampling.svg" alt="Sampling z">
 </p>
 
 
@@ -50,7 +50,7 @@ The full dataset can be downloaded from here: [http://clevrer.csail.mit.edu](htt
 A validation video that was not seen by the 3D VAE during training is reconstructed below. Every 4 frames are encoded into one 32×1×40×60 latent and decoded back. All panels are shown at 160×240 which is the the resolution the 3D VAE works at.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ozyurtf/continual-learning/main/figures/vae3d-reconstruction.webp" width="448" alt="Original validation video and its reconstruction after 55 epochs">
+  <img src="https://raw.githubusercontent.com/ozyurtf/future-dit/main/figures/vae3d-reconstruction.webp" width="448" alt="Original validation video and its reconstruction after 55 epochs">
 </p>
 
 
@@ -58,31 +58,31 @@ A validation video that was not seen by the 3D VAE during training is reconstruc
 
 #### Latent Patches
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ozyurtf/continual-learning/main/figures/dit-patches.svg" alt="Latent patches and position embeddings">
+  <img src="https://raw.githubusercontent.com/ozyurtf/future-dit/main/figures/dit-patches.svg" alt="Latent patches and position embeddings">
 </p>
 
 
 #### Training
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ozyurtf/continual-learning/main/figures/dit-training.svg" alt="One training step of the latent diffusion transformer">
+  <img src="https://raw.githubusercontent.com/ozyurtf/future-dit/main/figures/dit-training.svg" alt="One training step of the latent diffusion transformer">
 </p>
 
 
 #### QK Norm
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ozyurtf/continual-learning/main/figures/dit-qk-norm.svg" alt="Temporal attention without and with QK-norm">
+  <img src="https://raw.githubusercontent.com/ozyurtf/future-dit/main/figures/dit-qk-norm.svg" alt="Temporal attention without and with QK-norm">
 </p>
 
 
 #### Learning-Rate Schedule
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ozyurtf/continual-learning/main/figures/dit-lr-schedule.svg" alt="Learning-rate schedule and one optimizer step">
+  <img src="https://raw.githubusercontent.com/ozyurtf/future-dit/main/figures/dit-lr-schedule.svg" alt="Learning-rate schedule and one optimizer step">
 </p>
 
 
 #### Generation
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ozyurtf/continual-learning/main/figures/dit-generation.svg" alt="Generating 16 future frames with the latent diffusion transformer">
+  <img src="https://raw.githubusercontent.com/ozyurtf/future-dit/main/figures/dit-generation.svg" alt="Generating 16 future frames with the latent diffusion transformer">
 </p>
 
 
